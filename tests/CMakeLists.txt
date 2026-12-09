@@ -24,3 +24,10 @@ add_executable(engine_tests
 )
 target_include_directories(engine_tests PRIVATE ../dsp)
 target_compile_options(engine_tests PRIVATE -O2)
+
+add_executable(midi_tests
+    midi_tests.cpp
+    ../dsp/Nl3Params.cpp
+    ../dsp/Nl3Midi.cpp
+)
+target_include_directories(midi_tests PRIVATE ../dsp)
