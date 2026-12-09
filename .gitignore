@@ -1,0 +1,6 @@
+build/
+build-tests/
+.DS_Store
+*.log
+*.png
+!docs/screenshots/*.png
