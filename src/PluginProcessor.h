@@ -45,7 +45,7 @@ public:
     ~OpenAmNl3Processor() override = default;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported(const BusesLayout &layouts) const override;
     void processBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
 
@@ -148,6 +148,7 @@ private:
         CMD_MUTE_MASK,
         CMD_AUDITION_ON,
         CMD_AUDITION_OFF,
+        CMD_RELEASE_ALL,
         CMD_PANIC
     };
 

@@ -29,12 +29,12 @@ inline juce::String tooltipForParam(int id)
     case nl3::P_GLIDE_MODE: return "Glide Mode: Off, On (always), or Auto (legato only)";
     case nl3::P_MONO_MODE:  return "Voice Mode: Poly or Mono (Shift+click: cycle Last / Lo / Hi note priority)";
     case nl3::P_LEGATO_MODE:return "Legato Mode On/Off (works in both Mono and Polyphonic Legato / Parallel Glide)";
-    case nl3::P_NL3_UNISON: return "Classic 5-virtual-voice stereo ensemble unison (zero polyphony reduction)";
-    case nl3::P_NL3_UNISON_DETUNE: return "Unison Detune (classic stereo unison depth and duplicate-note Stack Detune)";
-    case nl3::P_NL2_UNISON: return "True multi-voice stacked stereo unison (full 24-note polyphony preserved)";
-    case nl3::P_NL2_STACK:  return "Stacked Voice Count (1-24 true voices per note, zero polyphony loss)";
-    case nl3::P_NL2_UNISON_DETUNE: return "Multi-voice Stack Detune spread";
-    case nl3::P_NL2_SPREAD: return "Pitch-balanced Stereo Spread across stacked voices (0-100%)";
+    case nl3::P_NL3_UNISON: return "NL3 UNISON: classic 5-virtual-voice stereo ensemble (zero polyphony reduction)";
+    case nl3::P_NL3_UNISON_DETUNE: return "Unison Detune (classic stereo ensemble depth and duplicate-note Stack Detune)";
+    case nl3::P_NL2_UNISON: return "UNISON STACK (NL2): enable true 1-24 voice stacked stereo unison (zero polyphony loss)";
+    case nl3::P_NL2_STACK:  return "Unison Stack Voice Count (1-24 voices per note; turning above 1 enables Unison Stack)";
+    case nl3::P_NL2_UNISON_DETUNE: return "Unison Stack Detune spread across stacked voices";
+    case nl3::P_NL2_SPREAD: return "Unison Stack Stereo Spread across stacked voices (0-100%)";
     case nl3::P_OCTAVE_SHIFT: return "Program Octave Shift (-2 to +2 octaves)";
     case nl3::P_LFO1_RATE:  return "LFO 1 Rate (33.8s to 523 Hz audio-rate, or Clock Sync divisor; Shift+drag toggles Sync)";
     case nl3::P_LFO1_WAVE:  return "LFO 1 Waveform (Tri, Down-Saw, Square, Random, Smooth Rand, Special; Shift: Free/Env/KBS)";

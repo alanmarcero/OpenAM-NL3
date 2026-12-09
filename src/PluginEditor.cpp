@@ -108,6 +108,10 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
 
 OpenAmNl3Editor::~OpenAmNl3Editor()
 {
+    if (auditionNoteHeld_) {
+        auditionNoteHeld_ = false;
+        proc_.triggerAuditionNote(false, 60);
+    }
     stopTimer();
     setLookAndFeel(nullptr);
 }
@@ -197,7 +201,7 @@ void OpenAmNl3Editor::buildControlDefs()
         {{142.4f, 36.0f}, BS::CharcoalH, ACT_MONO_MODE,     nl3::P_MONO_MODE,    "", "Poly / Mono Voice Mode (Shift+click: cycle Last / Lo / Hi)"},
         {{142.4f, 55.5f}, BS::CharcoalH, ACT_LEGATO_MODE,   nl3::P_LEGATO_MODE,  "", "Mono / Polyphonic Legato Mode"},
         {{162.5f, 55.5f}, BS::CharcoalH, ACT_NL3_UNISON,    nl3::P_NL3_UNISON,   "", "NL3 UNISON: classic 5-virtual-voice stereo ensemble (zero polyphony loss)"},
-        {{186.75f,55.5f}, BS::CharcoalH, ACT_NL2_UNISON,    nl3::P_NL2_UNISON,   "", "NL2 UNISON: true multi-voice stack & spread (1-24 voices, zero polyphony loss)"},
+        {{186.75f,55.5f}, BS::CharcoalH, ACT_NL2_UNISON,    nl3::P_NL2_UNISON,   "", "UNISON STACK (NL2): enable true 1-24 voice stacked stereo unison (zero polyphony loss)"},
 
         // Bottom-Left Utility Column (FRONT only)
         {{22.8f,  81.6f}, BS::CompactH,   ACT_MORPH_VEL,  -1, "", "Latch Velocity Morph Assign (Shift+click: Clear group)"},
@@ -328,16 +332,19 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
     drawLabel(g, "Detune",   {162.5f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
     drawLabel(g, "Stack",    {179.0f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
     drawLabel(g, "Spread",   {194.5f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
-    g.setColour(col::inkWhite.withAlpha(0.65f));
+    g.setColour(col::inkWhite.withAlpha(0.32f));
+    g.drawLine(px(162.5f), px(40.2f), px(179.0f), px(40.2f), 1.0f);
+    g.setColour(col::inkWhite.withAlpha(0.72f));
     g.drawLine(px(162.5f), px(36.2f), px(162.5f), px(42.0f), 1.15f);
     g.drawLine(px(179.0f), px(36.2f), px(179.0f), px(40.2f), 1.15f);
     g.drawLine(px(194.5f), px(36.2f), px(194.5f), px(40.2f), 1.15f);
     g.drawLine(px(179.0f), px(40.2f), px(194.5f), px(40.2f), 1.15f);
     g.drawLine(px(186.75f), px(40.2f), px(186.75f), px(42.0f), 1.15f);
 
-    drawLabel(g, "NL3 UNISON", {162.5f,  48.2f}, 1.95f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
-    drawLabel(g, "NL2 UNISON", {186.75f, 48.2f}, 1.95f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
-    drawLabel(g, "1-24 Voices",{186.75f, 61.0f}, 1.75f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 24.0f);
+    drawLabel(g, "NL3 UNISON",   {162.5f,  48.2f}, 1.95f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
+    drawLabel(g, "Ensemble",     {162.5f,  61.0f}, 1.70f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 22.0f);
+    drawLabel(g, "UNISON STACK", {186.75f, 48.2f}, 1.90f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 26.0f);
+    drawLabel(g, "NL2  1-24",    {186.75f, 61.0f}, 1.70f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 24.0f);
 
     // Top-Center Slate labels
     drawLabel(g, "PROGRAM / DATA", {317.8f, 27.5f}, 1.85f, col::amber, Face::archivoCond, juce::Justification::centred, 26.0f);
@@ -519,19 +526,16 @@ void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g)
     const auto tel = proc_.getTelemetry();
 
     // 1. 6 Top-Row White-Pointer Performance Knobs
+    const bool stackOn = (proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0);
     for (size_t i = 0; i < topKnobs_.size(); ++i) {
         const auto &k = topKnobs_[i];
-        int pid = k.paramId;
-        // When NL2 UNISON is ON and NL3 UNISON is OFF, the top Detune knob smoothly displays NL2 Detune
-        if (i == 3 && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0
-            && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) == 0) {
-            pid = nl3::P_NL2_UNISON_DETUNE;
-        }
+        const int pid = resolveTopKnobParam(static_cast<int>(i));
         const auto info = nl3::getParamInfo(pid);
         const int val = proc_.getEffectiveParamValue(pid);
         const float norm = static_cast<float>(val - info.minVal) / static_cast<float>(std::max(1, info.maxVal - info.minVal));
         const bool locked = proc_.midiCc.isLocked(proc_.paramIdAt(pid));
-        drawTopPointerKnob(g, k.centerMm, norm, k.masterWedge, static_cast<int>(i) == hoveredTopKnob_, locked);
+        const bool dimmed = (!stackOn && (i == 4 || i == 5));
+        drawTopPointerKnob(g, k.centerMm, norm, k.masterWedge, static_cast<int>(i) == hoveredTopKnob_, locked, dimmed);
     }
 
     // 2. Top-Left Status LEDs
@@ -811,6 +815,26 @@ int OpenAmNl3Editor::resolveEncoderParam(int encIdx) const noexcept
     return resolveBaseEncoderParam(encIdx);
 }
 
+int OpenAmNl3Editor::resolveTopKnobParam(int knobIdx) const noexcept
+{
+    if (knobIdx < 0 || knobIdx >= static_cast<int>(topKnobs_.size()))
+        return -1;
+    const int baseId = topKnobs_[static_cast<size_t>(knobIdx)].paramId;
+    if (baseId == nl3::P_ARP_RATE && proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) != 0)
+        return nl3::P_ARP_SYNC_DIV;
+    if (knobIdx == 3 && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0)
+        return nl3::P_NL2_UNISON_DETUNE;
+    return baseId;
+}
+
+void OpenAmNl3Editor::syncStackAutoEnable(int stackVal)
+{
+    const bool shouldEnable = (stackVal > 1);
+    const bool currentlyOn = (proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0);
+    if (shouldEnable != currentlyOn)
+        proc_.setParamFromUi(nl3::P_NL2_UNISON, shouldEnable ? 1 : 0);
+}
+
 int OpenAmNl3Editor::hitEncoder(juce::Point<float> mm) const noexcept
 {
     if (uiPage_ != 0)
@@ -863,7 +887,7 @@ void OpenAmNl3Editor::mouseMove(const juce::MouseEvent &e)
         juce::String tip;
         if (tooltipsEnabled_) {
             if (he >= 0) tip = nl3ui::tooltipForParam(resolveEncoderParam(he));
-            if (hk >= 0) tip = nl3ui::tooltipForParam(topKnobs_[static_cast<size_t>(hk)].paramId);
+            if (hk >= 0) tip = nl3ui::tooltipForParam(resolveTopKnobParam(hk));
             if (hb >= 0) tip = buttons_[static_cast<size_t>(hb)].tooltip;
             if (hl) tip = "2x16 Program LCD — click to browse all banks & categories, scroll wheel to step";
             if (hd) tip = "Program / Data Rotary Dial — drag or scroll to step programs, click to browse";
@@ -992,13 +1016,7 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
             repaint();
             return;
         }
-        int pid = k.paramId;
-        if (pid == nl3::P_ARP_RATE && proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) != 0)
-            pid = nl3::P_ARP_SYNC_DIV;
-        if (hk == 3 && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0
-            && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) == 0) {
-            pid = nl3::P_NL2_UNISON_DETUNE;
-        }
+        const int pid = resolveTopKnobParam(hk);
         dragKind_ = DragKind::TopKnob;
         dragIdx_ = hk;
         dragParamId_ = pid;
@@ -1043,16 +1061,25 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
         proc_.midiCc.clearOverride(proc_.paramIdAt(dragParamId_));
         param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(next)));
     }
-    // Keep top Detune knob updating NL2 Detune as well when both NL3 & NL2 Unison are active
+    // Keep top Detune knob updating both unison detunes when both NL3 & Unison Stack are active
     if (dragKind_ == DragKind::TopKnob && dragIdx_ == 3
-        && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0
-        && dragParamId_ == nl3::P_NL3_UNISON_DETUNE) {
-        proc_.setParamFromUi(nl3::P_NL2_UNISON_DETUNE, next);
+        && dragParamId_ == nl3::P_NL2_UNISON_DETUNE
+        && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) != 0) {
+        proc_.setParamFromUi(nl3::P_NL3_UNISON_DETUNE, next);
+    }
+    // Turning the Stack knob above 1 automatically enables Unison Stack; dialing to 1 disables it
+    if (dragKind_ == DragKind::TopKnob && dragParamId_ == nl3::P_NL2_STACK
+        && (next != dragStartVal_ || std::abs(e.position.y - dragStartY_) >= 3.0f)) {
+        syncStackAutoEnable(next);
     }
 
     const auto snap = proc_.getCurrentProgramSnapshot();
     juce::String l1 = nl3::paramDisplayName(dragParamId_);
     juce::String l2 = nl3::formatParamValue(dragParamId_, next, &snap);
+    if (dragParamId_ == nl3::P_NL2_STACK) {
+        l1 = "Unison Stack";
+        l2 = (next > 1) ? (juce::String(next) + " Voices (ON)") : "1 Voice (OFF)";
+    }
 
     // Authentic hardware LFO & Multi-Filter ratio readouts on LCD (Manual p. 135)
     if (dragParamId_ == nl3::P_LFO1_RATE || dragParamId_ == nl3::P_LFO2_RATE) {
@@ -1108,9 +1135,11 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
     }
     const int hk = hitTopKnob(mm);
     if (hk >= 0) {
-        const int pid = topKnobs_[static_cast<size_t>(hk)].paramId;
+        const int pid = resolveTopKnobParam(hk);
         const int def = nl3::getParamInfo(pid).defVal;
         proc_.setParamFromUi(pid, def);
+        if (hk == 3 && pid == nl3::P_NL2_UNISON_DETUNE && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) != 0)
+            proc_.setParamFromUi(nl3::P_NL3_UNISON_DETUNE, nl3::getParamInfo(nl3::P_NL3_UNISON_DETUNE).defVal);
         const auto snap = proc_.getCurrentProgramSnapshot();
         showTransientLcd(nl3::paramDisplayName(pid), nl3::formatParamValue(pid, def, &snap));
         repaint();
@@ -1133,7 +1162,7 @@ void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mous
     const int he = hitEncoder(mm);
     if (he >= 0) pid = resolveEncoderParam(he);
     const int hk = hitTopKnob(mm);
-    if (hk >= 0) pid = topKnobs_[static_cast<size_t>(hk)].paramId;
+    if (hk >= 0) pid = resolveTopKnobParam(hk);
     if (pid < 0)
         return;
 
@@ -1141,8 +1170,18 @@ void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mous
     const int step = (info.maxVal - info.minVal > 30 && !e.mods.isCommandDown()) ? 2 : 1;
     const int next = std::clamp(proc_.getEffectiveParamValue(pid) + dir * step, info.minVal, info.maxVal);
     proc_.setParamFromUi(pid, next);
+    if (hk == 3 && pid == nl3::P_NL2_UNISON_DETUNE && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) != 0)
+        proc_.setParamFromUi(nl3::P_NL3_UNISON_DETUNE, next);
+    if (pid == nl3::P_NL2_STACK)
+        syncStackAutoEnable(next);
     const auto snap = proc_.getCurrentProgramSnapshot();
-    showTransientLcd(nl3::paramDisplayName(pid), nl3::formatParamValue(pid, next, &snap));
+    juce::String l1 = nl3::paramDisplayName(pid);
+    juce::String l2 = nl3::formatParamValue(pid, next, &snap);
+    if (pid == nl3::P_NL2_STACK) {
+        l1 = "Unison Stack";
+        l2 = (next > 1) ? (juce::String(next) + " Voices (ON)") : "1 Voice (OFF)";
+    }
+    showTransientLcd(l1, l2);
     repaint();
 }
 
@@ -1187,7 +1226,7 @@ void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
         {
             const int ps = proc_.getEffectiveParamValue(nl3::P_ACT_PSTICK);
             const int sp = proc_.getEffectiveParamValue(nl3::P_ACT_SPEDAL);
-            const int comb = ((ps ? 1 : 0) | (sp ? 2 : 0) + 1) & 3;
+            const int comb = (((ps ? 1 : 0) | (sp ? 2 : 0)) + 1) & 3;
             proc_.setParamFromUi(nl3::P_ACT_PSTICK, (comb & 1) ? 1 : 0);
             proc_.setParamFromUi(nl3::P_ACT_SPEDAL, (comb & 2) ? 1 : 0);
             showTransientLcd("Active Device", juce::String((comb & 1) ? "PStk " : "") + ((comb & 2) ? "SPdl" : ""));
@@ -1242,7 +1281,18 @@ void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
         return;
     case ACT_LEGATO_MODE: cycleParam(nl3::P_LEGATO_MODE, 1); return;
     case ACT_NL3_UNISON:  cycleParam(nl3::P_NL3_UNISON, 1); return;
-    case ACT_NL2_UNISON:  cycleParam(nl3::P_NL2_UNISON, 1); return;
+    case ACT_NL2_UNISON: {
+        const int next = proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0 ? 0 : 1;
+        int stackCount = proc_.getEffectiveParamValue(nl3::P_NL2_STACK);
+        if (next != 0 && stackCount <= 1) {
+            stackCount = 4;
+            proc_.setParamFromUi(nl3::P_NL2_STACK, stackCount);
+        }
+        proc_.setParamFromUi(nl3::P_NL2_UNISON, next);
+        showTransientLcd(next != 0 ? "Unison Stack ON" : "Unison Stack OFF",
+                         next != 0 ? (juce::String(stackCount) + " Voices") : "1 Voice");
+        return;
+    }
 
     case ACT_MORPH_VEL:
     case ACT_MORPH_KBD:

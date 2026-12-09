@@ -58,6 +58,8 @@ public:
 
     void noteOn(int midiNote, int velocity) noexcept;
     void noteOff(int midiNote) noexcept;
+    void releaseAllNotes(bool clearSustain = true) noexcept;
+    void resetControllers() noexcept;
     void panic() noexcept;
 
     void setModWheel(double val01) noexcept;
@@ -97,10 +99,11 @@ private:
 
     struct Nl3EnsembleStage
     {
-        static constexpr int BUF_SIZE = 4096;
+        static constexpr int BUF_SIZE = 8192;
         static constexpr int BUF_MASK = BUF_SIZE - 1;
         std::array<double, BUF_SIZE> bufL = {};
         std::array<double, BUF_SIZE> bufR = {};
+        double apState[4] = {0.0, 0.0, 0.0, 0.0};
         int writePos = 0;
         double phase[4] = {0.0, 0.27, 0.53, 0.81};
         double sr = 44100.0;
@@ -122,6 +125,15 @@ private:
                              bool allowChordExpand) noexcept;
     void retargetExpandedVoices(LogicalNote &ln, int newBaseKey, bool glideActive, bool legato) noexcept;
     void releaseLogicalNote(LogicalNote &ln, bool honorSustain) noexcept;
+    void releaseAllLogicalNotes(bool honorSustain) noexcept;
+    void removeMonoKey(int midiNote) noexcept;
+    void rebuildArpHeldFromPhysical() noexcept;
+    bool voiceOwnedBy(int voiceIdx, int logicalIdx, uint64_t age) const noexcept;
+    bool logicalHasSustainedVoice(const LogicalNote &ln, int logicalIdx) const noexcept;
+    double computeLogicalWeightNorm(const LogicalNote &ln) const noexcept;
+    void resolveSlotDetunePan(const VoiceExpansionSlot &slot, bool nl2On,
+                              double nl3Detune, double nl2Detune, double nl2Spread,
+                              double &detuneCents, double &pan) const noexcept;
     void updateHeldStackTuning() noexcept;
     void releaseKbHeldNotes() noexcept;
 

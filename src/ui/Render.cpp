@@ -357,7 +357,7 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
 }
 
 void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float norm01,
-                        bool masterWedge, bool hovered, bool locked)
+                        bool masterWedge, bool hovered, bool locked, bool dimmed)
 {
     const auto c = pt(centerMm.x, centerMm.y);
     const float rBase = px(5.8f);
@@ -419,11 +419,11 @@ void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float no
     g.setColour(locked ? col::amber : (hovered ? col::inkWhite.withAlpha(0.75f) : col::knobBevel));
     g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, locked ? 1.5f : 1.0f);
 
-    // Crisp white pointer stripe running from center across top and down chamfer
+    // Crisp white pointer stripe running from center across top and down chamfer (muted when bypassed)
     const float ang = (-135.0f + 270.0f * std::clamp(norm01, 0.0f, 1.0f)) * DEG2RAD;
     const float sn = std::sin(ang);
     const float cs = -std::cos(ang);
-    g.setColour(juce::Colour(0xfff4f6f8));
+    g.setColour(dimmed ? juce::Colour(0xff6a707b) : juce::Colour(0xfff4f6f8));
     g.drawLine(c.x + sn * px(1.0f), c.y + cs * px(1.0f),
                c.x + sn * (rBase - px(0.35f)), c.y + cs * (rBase - px(0.35f)), px(0.95f));
 }

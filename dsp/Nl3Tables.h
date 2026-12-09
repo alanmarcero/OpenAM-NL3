@@ -201,21 +201,43 @@ inline double syncDetuneSemitones(double v) noexcept
     return (std::clamp(v, 0.0, 127.0) / 127.0) * 48.0;
 }
 
-// NL2 Unison & Stack Detune center-clustered offset in cents for voice i of N.
-// estimate: supersaw center-clustering curve.
+// Unison Stack detune in cents: center-clustered supersaw curve with irrational asymmetric spacing to prevent phaser beating.
+// estimate: supersaw center-clustering curve with per-voice irrational dispersion.
 inline double stackDetuneCents(int voiceIndex, int totalVoices, double detune0127) noexcept
 {
     if (totalVoices <= 1)
         return 0.0;
+    const double x = std::clamp(detune0127, 0.0, 127.0) / 127.0;
+    if (x <= 1e-6)
+        return 0.0;
+    const double maxCents = 72.0 * std::pow(x, 1.12);
+    if (totalVoices == 2)
+        return ((voiceIndex == 0) ? -0.55 : 0.61) * maxCents;
+
     const double u = (2.0 * static_cast<double>(voiceIndex) / static_cast<double>(totalVoices - 1)) - 1.0;
     const double absU = std::abs(u);
-    const double shaped = (u < 0.0 ? -1.0 : 1.0) * (0.65 * absU + 0.35 * std::pow(absU, 1.8));
-    const double x = std::clamp(detune0127, 0.0, 127.0) / 127.0;
-    const double maxCents = 75.0 * (0.25 * x + 0.75 * x * x);
-    return shaped * maxCents;
+    if (absU < 1e-9)
+        return 0.0;
+
+    const double curve = 0.42 * absU + 0.58 * std::pow(absU, 1.85);
+    const double hash = std::sin(static_cast<double>(voiceIndex + 1) * 12.9898
+                               + static_cast<double>(totalVoices) * 78.233) * 43758.5453;
+    const double jitter = (hash - std::floor(hash)) * 2.0 - 1.0;
+    const double sign = (u < 0.0) ? -1.0 : 1.0;
+    const double asym = (u < 0.0) ? 0.975 : 1.025;
+    return sign * curve * asym * (1.0 + 0.085 * jitter) * maxCents;
 }
 
-// Pitch-balanced stereo pan [-1, +1] for stacked voice i of N: symmetric pairs mirror L/R with alternating polarity.
+// Center-anchored supersaw voice weight (1.00 at center pitch anchor tapering to 0.76 at outermost detuned wings).
+inline double stackVoiceRawWeight(int voiceIndex, int totalVoices) noexcept
+{
+    if (totalVoices <= 1)
+        return 1.0;
+    const double u = (2.0 * static_cast<double>(voiceIndex) / static_cast<double>(totalVoices - 1)) - 1.0;
+    return 1.0 - 0.24 * (u * u);
+}
+
+// Pitch-balanced stereo pan [-1, +1] for stacked voice i of N: concave wide distribution with alternating L/R polarity.
 inline double stackPanPosition(int voiceIndex, int totalVoices, double spreadPct) noexcept
 {
     if (totalVoices <= 1)
@@ -225,7 +247,8 @@ inline double stackPanPosition(int voiceIndex, int totalVoices, double spreadPct
         return 0.0;
     const int numPairs = totalVoices / 2;
     const int pairIdx = std::min(voiceIndex, mirror);
-    const double mag = static_cast<double>(numPairs - pairIdx) / static_cast<double>(numPairs);
+    const double linMag = static_cast<double>(numPairs - pairIdx) / static_cast<double>(numPairs);
+    const double mag = std::pow(linMag, 0.42);
     const bool isHighHalf = voiceIndex > mirror;
     const bool flipSign = (pairIdx & 1) != 0;
     const double sign = (isHighHalf != flipSign) ? 1.0 : -1.0;

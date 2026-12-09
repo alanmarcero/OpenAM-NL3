@@ -276,9 +276,9 @@ void EditViewsPanel::buildView3()
         {nl3::P_GLIDE_RATE,        "Glide Rt",  false},
         {nl3::P_NL3_UNISON,        "NL3 Uni",   false},
         {nl3::P_NL3_UNISON_DETUNE, "NL3 Det",   false},
-        {nl3::P_NL2_UNISON,        "NL2 Uni",   false},
+        {nl3::P_NL2_UNISON,        "Uni Stack", false},
         {nl3::P_NL2_STACK,         "Stack",     false},
-        {nl3::P_NL2_UNISON_DETUNE, "NL2 Det",   false},
+        {nl3::P_NL2_UNISON_DETUNE, "Stack Det", false},
         {nl3::P_NL2_SPREAD,        "Spread",    false},
         {nl3::P_VIB_SOURCE,        "Vib Src",   false},
         {nl3::P_VIB_RATE,          "Vib Rate",  false},
@@ -479,7 +479,7 @@ void EditViewsPanel::drawView2Frames(juce::Graphics &g)
 
 void EditViewsPanel::drawView3Frames(juce::Graphics &g)
 {
-    drawEditFramePx(g, {8.0f, 38.0f, 948.0f, 206.0f}, "VOICE / GLIDE / DUAL UNISON (NL3 + NL2) / VIBRATO (17)", 450.0f);
+    drawEditFramePx(g, {8.0f, 38.0f, 948.0f, 206.0f}, "VOICE / GLIDE / DUAL UNISON (NL3 + STACK) / VIBRATO (17)", 455.0f);
     drawEditFramePx(g, {966.0f, 38.0f, 818.0f, 146.0f}, "ARPEGGIATOR & SUB-ARP (10)", 240.0f);
     drawEditFramePx(g, {966.0f, 190.0f, 818.0f, 76.0f}, "ARP MASK | 16-STEP POLYMETRIC GRID", 300.0f);
     drawEditFramePx(g, {8.0f, 252.0f, 948.0f, 214.0f}, "CHORD MEMORY / STACK (UP TO 24 VOICES | ZERO POLYPHONY LOSS)", 495.0f);
@@ -851,6 +851,8 @@ void EditViewsPanel::mouseDown(const juce::MouseEvent &e)
 
     if (c.kind == ControlKind::Toggle) {
         const int next = proc_.getEffectiveParamValue(c.paramId) != 0 ? 0 : 1;
+        if (c.paramId == nl3::P_NL2_UNISON && next != 0 && proc_.getEffectiveParamValue(nl3::P_NL2_STACK) <= 1)
+            proc_.setParamFromUi(nl3::P_NL2_STACK, 4);
         proc_.setParamFromUi(c.paramId, next);
         const auto snap = proc_.getCurrentProgramSnapshot();
         if (lcdNotify_)
@@ -897,6 +899,11 @@ void EditViewsPanel::mouseDrag(const juce::MouseEvent &e)
     if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(c.paramId))) {
         proc_.midiCc.clearOverride(proc_.paramIdAt(c.paramId));
         param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(next)));
+    }
+    if (c.paramId == nl3::P_NL2_STACK && (next != dragStartVal_ || std::abs(e.position.y - dragStartY_) >= 3.0f)) {
+        const int wantOn = (next > 1) ? 1 : 0;
+        if (proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != wantOn)
+            proc_.setParamFromUi(nl3::P_NL2_UNISON, wantOn);
     }
     const auto snap = proc_.getCurrentProgramSnapshot();
     if (lcdNotify_)
@@ -947,6 +954,11 @@ void EditViewsPanel::mouseWheelMove(const juce::MouseEvent &e, const juce::Mouse
     const int cur = proc_.getEffectiveParamValue(c.paramId);
     const int next = std::clamp(cur + dir * step, info.minVal, info.maxVal);
     proc_.setParamFromUi(c.paramId, next);
+    if (c.paramId == nl3::P_NL2_STACK) {
+        const int wantOn = (next > 1) ? 1 : 0;
+        if (proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != wantOn)
+            proc_.setParamFromUi(nl3::P_NL2_UNISON, wantOn);
+    }
     repaint();
 }
 

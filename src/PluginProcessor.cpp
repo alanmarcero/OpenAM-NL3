@@ -179,6 +179,11 @@ void OpenAmNl3Processor::prepareToPlay(double sampleRate, int)
     engine_.setSectionMuteMask(sectionMuteMask_.load(std::memory_order_relaxed));
 }
 
+void OpenAmNl3Processor::releaseResources()
+{
+    engine_.panic();
+}
+
 bool OpenAmNl3Processor::isBusesLayoutSupported(const BusesLayout &layouts) const
 {
     return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
@@ -247,6 +252,10 @@ void OpenAmNl3Processor::drainAudioCommands() noexcept
         }
         if (cmd.type == CMD_AUDITION_OFF) {
             engine_.noteOff(std::clamp(cmd.arg1, 0, 127));
+            continue;
+        }
+        if (cmd.type == CMD_RELEASE_ALL) {
+            engine_.releaseAllNotes(cmd.arg1 != 0);
             continue;
         }
         if (cmd.type == CMD_PANIC) {
@@ -322,8 +331,16 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
             engine_.setAftertouch(static_cast<double>(msg.getChannelPressureValue()) / 127.0);
             return;
         }
-        if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+        if (msg.isAllSoundOff()) {
             engine_.panic();
+            return;
+        }
+        if (msg.isAllNotesOff()) {
+            engine_.releaseAllNotes(true);
+            return;
+        }
+        if (msg.isControllerOfType(121)) {
+            engine_.resetControllers();
             return;
         }
         if (msg.isProgramChange()) {
@@ -543,6 +560,9 @@ void OpenAmNl3Processor::applyProgramRespectingLocks(const nl3::Program &prog, b
             p->setValueNotifyingHost(norm);
         }
     }
+
+    // Gracefully release active notes & reset mono/arp/legato state on program recall
+    pushCommand({CMD_RELEASE_ALL, 0, 0, {}});
 
     AudioCommand maskCmd;
     maskCmd.type = CMD_ARP_MASK;

@@ -16,7 +16,8 @@ struct ArpStepEvent
 {
     bool noteOn = false;
     bool noteOff = false;
-    int note = -1;
+    int offNote = -1;
+    int onNote = -1;
     int velocity = 100;
 };
 
@@ -115,7 +116,7 @@ public:
         if (heldCount_ == 0) {
             if (activeNote_ >= 0) {
                 ev.noteOff = true;
-                ev.note = activeNote_;
+                ev.offNote = activeNote_;
                 activeNote_ = -1;
             }
             return ev;
@@ -126,7 +127,7 @@ public:
             gateRemainingSamples_ -= 1.0;
             if (gateRemainingSamples_ <= 0.0) {
                 ev.noteOff = true;
-                ev.note = activeNote_;
+                ev.offNote = activeNote_;
                 activeNote_ = -1;
             }
         }
@@ -169,10 +170,10 @@ public:
         if (!triggerStep)
             return ev;
 
-        // Release any still-sounding previous arp note before next step
+        // Release any still-sounding previous arp note before next step (never overwritten by onNote!)
         if (activeNote_ >= 0) {
             ev.noteOff = true;
-            ev.note = activeNote_;
+            ev.offNote = activeNote_;
             activeNote_ = -1;
         }
 
@@ -197,7 +198,7 @@ public:
 
         if (stepPlays && scheduledNote >= 0 && scheduledNote <= 127) {
             ev.noteOn = true;
-            ev.note = scheduledNote;
+            ev.onNote = scheduledNote;
             ev.velocity = vel;
             activeNote_ = scheduledNote;
             currentStepNote_ = scheduledNote;

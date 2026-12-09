@@ -233,6 +233,20 @@ public:
         }
     }
 
+    void randomizeFreePhase(uint32_t seed, int envKbs, bool clockSync) noexcept
+    {
+        if (clockSync || envKbs != 0)
+            return;
+        uint32_t h = (seed + 1U) * 0x9E3779B9U;
+        h ^= h >> 16;
+        h *= 0x85EBCA6BU;
+        h ^= h >> 13;
+        rng_ = (h == 0U) ? 0x12345678U : h;
+        phase_ = static_cast<double>(h & 0x00FFFFFFU) * (1.0 / 16777216.0);
+        prevRnd_ = nextRand();
+        currRnd_ = nextRand();
+    }
+
     double computeDt(double rateRaw, bool clockSync, int syncDivRaw, double bpm) const noexcept
     {
         if (clockSync) {

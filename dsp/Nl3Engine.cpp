@@ -10,15 +10,15 @@ namespace nl3
 namespace
 {
 
-inline double readDelayHermite(const std::array<double, 4096> &buf, int writePos, double delaySamples) noexcept
+inline double readDelayHermite(const std::array<double, 8192> &buf, int writePos, double delaySamples) noexcept
 {
     const double readPos = static_cast<double>(writePos) - delaySamples;
     const int i0 = static_cast<int>(std::floor(readPos));
     const double f = readPos - static_cast<double>(i0);
-    const double xm1 = buf[static_cast<size_t>((i0 - 1) & 4095)];
-    const double x0 = buf[static_cast<size_t>(i0 & 4095)];
-    const double x1 = buf[static_cast<size_t>((i0 + 1) & 4095)];
-    const double x2 = buf[static_cast<size_t>((i0 + 2) & 4095)];
+    const double xm1 = buf[static_cast<size_t>((i0 - 1) & 8191)];
+    const double x0 = buf[static_cast<size_t>(i0 & 8191)];
+    const double x1 = buf[static_cast<size_t>((i0 + 1) & 8191)];
+    const double x2 = buf[static_cast<size_t>((i0 + 2) & 8191)];
     const double c0 = x0;
     const double c1 = 0.5 * (x1 - xm1);
     const double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
@@ -38,6 +38,8 @@ void Nl3Engine::Nl3EnsembleStage::reset() noexcept
 {
     bufL.fill(0.0);
     bufR.fill(0.0);
+    for (double &s : apState)
+        s = 0.0;
     writePos = 0;
     phase[0] = 0.0;
     phase[1] = 0.27;
@@ -51,21 +53,23 @@ void Nl3Engine::Nl3EnsembleStage::processSample(double inL, double inR, int detu
     bufL[static_cast<size_t>(writePos)] = inL;
     bufR[static_cast<size_t>(writePos)] = inR;
 
-    // 5-virtual-voice NL3 Stereo Unison: 1 Center dry anchor + 2 Left + 2 Right modulated micro-delay taps.
-    // Non-zero stereo thickening floor at detune=0 preserves subtle width on the 62 patches with unison=1, detune=0.
+    // 5-virtual-voice NL3 Stereo Ensemble: dry anchor + 4 true-stereo allpass-diffused chorus taps.
+    // Longer prime delays + allpass dispersion avoid short-delay comb metallic phasing while keeping stack stereo intact.
     // estimate: rates, base delays, and modulation depth curve for smooth chorus-like NL3 stereo ensemble.
     const double x = std::clamp(detune0127, 0, 127) / 127.0;
-    const double rateScale = 0.70 + 1.65 * x;
-    const double depthMs = 0.28 + 2.35 * (0.35 * x + 0.65 * x * x);
-    const double width = 0.38 + 0.62 * std::pow(x, 0.7);
+    const double rateScale = 0.65 + 1.45 * x;
+    const double depthMs = 0.45 + 2.85 * (0.35 * x + 0.65 * x * x);
+    const double width = 0.45 + 0.55 * std::pow(x, 0.65);
     const double msToSamples = sr * 0.001;
 
-    static constexpr double BASE_DELAY_MS[4] = {4.3, 7.1, 5.7, 9.4};
-    static constexpr double LFO_RATES_HZ[4] = {0.41, 0.63, 0.52, 0.89};
-    static constexpr double TAP_PAN[4] = {-1.0, -0.58, 0.58, 1.0};
+    static constexpr double BASE_DELAY_MS[4] = {11.3, 17.9, 14.1, 22.7};
+    static constexpr double LFO_RATES_HZ[4] = {0.29, 0.47, 0.37, 0.61};
+    static constexpr double TAP_PAN[4] = {-1.0, -0.55, 0.55, 1.0};
+    static constexpr double TAP_L_MIX[4] = {0.85, 0.75, 0.25, 0.15};
+    static constexpr double AP_COEFF = 0.52;
 
-    double sumL = inL * 0.56;
-    double sumR = inR * 0.56;
+    double sumL = inL * 0.64;
+    double sumR = inR * 0.64;
     const double invSr = 1.0 / sr;
 
     for (int t = 0; t < 4; ++t) {
@@ -73,14 +77,18 @@ void Nl3Engine::Nl3EnsembleStage::processSample(double inL, double inR, int detu
         if (phase[t] >= 1.0)
             phase[t] -= std::floor(phase[t]);
         const double lfo = std::sin(tables::TWO_PI * phase[t]);
-        const double dSamp = std::clamp((BASE_DELAY_MS[t] + depthMs * lfo) * msToSamples, 2.0, 4000.0);
-        const double tapMono = 0.5 * (readDelayHermite(bufL, writePos, dSamp)
-                                    + readDelayHermite(bufR, writePos, dSamp));
+        const double dSamp = std::clamp((BASE_DELAY_MS[t] + depthMs * lfo) * msToSamples, 2.0, 8100.0);
+        const double dL = readDelayHermite(bufL, writePos, dSamp);
+        const double dR = readDelayHermite(bufR, writePos, dSamp);
+        const double tap = TAP_L_MIX[t] * dL + (1.0 - TAP_L_MIX[t]) * dR;
+        const double diffused = -AP_COEFF * tap + apState[t];
+        apState[t] = tap + AP_COEFF * diffused;
+
         const double pan = TAP_PAN[t] * width;
         const double ang = (pan + 1.0) * (tables::PI * 0.25);
-        // Constant-RMS normalization (~0.36 per side voice + 0.56 center -> ~1.0 RMS match to dry)
-        sumL += tapMono * 0.36 * std::cos(ang);
-        sumR += tapMono * 0.36 * std::sin(ang);
+        // Constant-RMS normalization (0.64^2 + 2 * 0.52^2 ~= 0.95 -> unity loudness match to dry)
+        sumL += diffused * 0.52 * std::cos(ang);
+        sumR += diffused * 0.52 * std::sin(ang);
     }
 
     writePos = (writePos + 1) & BUF_MASK;
@@ -152,7 +160,35 @@ void Nl3Engine::setParam(int id, int val) noexcept
 {
     const int prevArpRun = prog_.core[P_ARP_RUN];
     const int prevKbHold = prog_.core[P_KB_HOLD];
+    const int prevMonoMode = prog_.core[P_MONO_MODE];
+    const int prevChordMem = prog_.core[P_CHORD_MEM];
+    const int prevActSpedal = prog_.core[P_ACT_SPEDAL];
+    const int prevLegato = prog_.core[P_LEGATO_MODE];
     prog_.setParam(id, val);
+
+    // Switching Mono <-> Poly releases sounding notes and clears mono/legato tracking so no ghost keys persist
+    if (id == P_MONO_MODE && prog_.core[P_MONO_MODE] != prevMonoMode) {
+        releaseAllLogicalNotes(false);
+        monoKeyCount_ = 0;
+        prevChordCount_ = 0;
+        prevChordCursor_ = 0;
+    }
+
+    if (id == P_LEGATO_MODE && prevLegato != 0 && prog_.core[P_LEGATO_MODE] == 0) {
+        prevChordCount_ = 0;
+        prevChordCursor_ = 0;
+    }
+
+    // Disabling Sustain/Hold immediately releases sustained voices and KB-held notes
+    if (id == P_ACT_SPEDAL && prevActSpedal != 0 && prog_.core[P_ACT_SPEDAL] == 0) {
+        for (auto &v : pool_) {
+            if (v.isActive())
+                v.releaseSustain();
+        }
+        releaseKbHeldNotes();
+        if (prog_.core[P_ARP_RUN] != 0 && heldPhysicalKeys_ == 0)
+            arp_.clearHeldNotes();
+    }
 
     // Turning KB Hold off releases all latched notes
     if (id == P_KB_HOLD && prevKbHold != 0 && prog_.core[P_KB_HOLD] == 0) {
@@ -161,16 +197,26 @@ void Nl3Engine::setParam(int id, int val) noexcept
             arp_.clearHeldNotes();
     }
 
+    // Turning Arp Run ON releases direct notes and seeds Arp from physically held keys
+    if (id == P_ARP_RUN && prevArpRun == 0 && prog_.core[P_ARP_RUN] != 0) {
+        releaseAllLogicalNotes(false);
+        monoKeyCount_ = 0;
+        prevChordCount_ = 0;
+        prevChordCursor_ = 0;
+        rebuildArpHeldFromPhysical();
+    }
+
     // Turning Arp Run off while KB Hold is active converts held arp notes into sustained chord (Manual p. 104)
     if (id == P_ARP_RUN && prevArpRun != 0 && prog_.core[P_ARP_RUN] == 0) {
         const int activeArpNote = arp_.activeNote();
         if (activeArpNote >= 0)
             releaseNoteInternal(activeArpNote, true);
-        if (prog_.core[P_KB_HOLD] != 0 && arp_.hasHeldNotes()) {
+        if (prog_.core[P_KB_HOLD] != 0 && prog_.core[P_ACT_SPEDAL] != 0 && arp_.hasHeldNotes()) {
             int notes[Nl3Arpeggiator::MAX_HELD];
             int vels[Nl3Arpeggiator::MAX_HELD];
             const int n = arp_.getHeldNotes(notes, vels, Nl3Arpeggiator::MAX_HELD);
             arp_.clearHeldNotes();
+            monoKeyCount_ = 0;
             for (int i = 0; i < n; ++i) {
                 triggerNoteInternal(notes[i], vels[i], false);
                 for (auto &ln : logical_) {
@@ -180,9 +226,20 @@ void Nl3Engine::setParam(int id, int val) noexcept
                     }
                 }
             }
+            monoKeyCount_ = 0;
             return;
         }
         arp_.clearHeldNotes();
+        releaseAllLogicalNotes(false);
+        monoKeyCount_ = 0;
+        prevChordCount_ = 0;
+        prevChordCursor_ = 0;
+    }
+
+    // Keep Arp held-note set in sync when Chord Memory toggles while keys are physically held
+    if (id == P_CHORD_MEM && prog_.core[P_CHORD_MEM] != prevChordMem
+        && prog_.core[P_ARP_RUN] != 0 && heldPhysicalKeys_ > 0) {
+        rebuildArpHeldFromPhysical();
     }
 
     // Live updates of NL2 / NL3 stack detune & spread on currently sounding voices
@@ -204,6 +261,8 @@ void Nl3Engine::setChordMemory(int count, const int8_t positions[MAX_CHORD_NOTES
     for (int i = 0; i < n; ++i)
         prog_.chordPositions[static_cast<size_t>(i)] = positions[i];
     std::sort(prog_.chordPositions.begin(), prog_.chordPositions.begin() + n);
+    if (prog_.core[P_ARP_RUN] != 0 && prog_.core[P_CHORD_MEM] != 0 && heldPhysicalKeys_ > 0)
+        rebuildArpHeldFromPhysical();
 }
 
 void Nl3Engine::beginChordLearn() noexcept
@@ -263,6 +322,39 @@ bool Nl3Engine::commitStackLearn() noexcept
     std::sort(prog_.chordPositions.begin(), prog_.chordPositions.begin() + learnCount_);
     prog_.core[P_CHORD_MEM] = 1;
     return true;
+}
+
+void Nl3Engine::releaseAllNotes(bool clearSustain) noexcept
+{
+    for (auto &ln : logical_) {
+        ln.active = false;
+        ln.gateHeld = false;
+        ln.holdLatched = false;
+        ln.voiceCount = 0;
+    }
+    for (auto &v : pool_) {
+        if (v.isActive())
+            v.releaseNote(false);
+    }
+    arp_.reset();
+    monoKeyCount_ = 0;
+    prevChordCount_ = 0;
+    prevChordCursor_ = 0;
+    heldPhysicalKeys_ = 0;
+    physicalKeyDown_.fill(false);
+    if (clearSustain)
+        sustainDown_ = false;
+}
+
+void Nl3Engine::resetControllers() noexcept
+{
+    setSustain(false);
+    wheel_ = 0.0;
+    aftertouch_ = 0.0;
+    expression_ = 0.0;
+    pitchBend_ = 0.0;
+    ccVolume_ = 1.0;
+    ccPan_ = 0.0;
 }
 
 void Nl3Engine::panic() noexcept
@@ -396,6 +488,10 @@ void Nl3Engine::noteOff(int midiNote) noexcept
     if (prog_.core[P_ARP_RUN] != 0) {
         if (holdEnabled)
             return; // KB Hold latches Arp notes until next chord (Manual p. 104)
+        if (heldPhysicalKeys_ == 0) {
+            arp_.clearHeldNotes();
+            return;
+        }
         if (prog_.core[P_CHORD_MEM] != 0 && prog_.chordCount > 0) {
             for (int i = 0; i < prog_.chordCount; ++i) {
                 const int cn = midiNote + static_cast<int>(prog_.chordPositions[static_cast<size_t>(i)]);
@@ -409,7 +505,8 @@ void Nl3Engine::noteOff(int midiNote) noexcept
     }
 
     if (holdEnabled) {
-        // Latch sounding logical notes instead of releasing them
+        // Latch sounding logical notes instead of releasing them, and remove from physical mono key stack
+        removeMonoKey(midiNote);
         for (auto &ln : logical_) {
             if (ln.active && ln.key == midiNote && ln.gateHeld) {
                 ln.gateHeld = false;
@@ -420,6 +517,16 @@ void Nl3Engine::noteOff(int midiNote) noexcept
     }
 
     releaseNoteInternal(midiNote, false);
+
+    // Safety invariant: once all physical keys are up (and KB Hold is off), no gateHeld note or mono key may linger
+    if (heldPhysicalKeys_ == 0) {
+        const bool honorSustain = (sustainDown_ && prog_.core[P_ACT_SPEDAL] != 0);
+        monoKeyCount_ = 0;
+        for (auto &ln : logical_) {
+            if (ln.active && ln.gateHeld)
+                releaseLogicalNote(ln, honorSustain);
+        }
+    }
 }
 
 void Nl3Engine::triggerNoteInternal(int midiNote, int velocity, bool fromArp) noexcept
@@ -528,16 +635,7 @@ void Nl3Engine::triggerMonoNote(int midiNote, int velocity) noexcept
 
 void Nl3Engine::releaseMonoNote(int midiNote) noexcept
 {
-    for (int i = 0; i < monoKeyCount_; ++i) {
-        if (monoKeys_[static_cast<size_t>(i)] != midiNote)
-            continue;
-        for (int j = i + 1; j < monoKeyCount_; ++j) {
-            monoKeys_[static_cast<size_t>(j - 1)] = monoKeys_[static_cast<size_t>(j)];
-            monoVels_[static_cast<size_t>(j - 1)] = monoVels_[static_cast<size_t>(j)];
-        }
-        --monoKeyCount_;
-        break;
-    }
+    removeMonoKey(midiNote);
 
     LogicalNote &ln = logical_[0];
     if (!ln.active)
@@ -566,31 +664,41 @@ void Nl3Engine::triggerPolyNote(int midiNote, int velocity) noexcept
     const int glideMode = prog_.core[P_GLIDE_MODE];
     const bool allowChord = (prog_.core[P_ARP_RUN] == 0);
 
-    // Polyphonic Legato (Manual pp. 108-109): 1-to-1 parallel replacement of held/KB-held chord notes
+    // Prevent duplicate/overlapping same-pitch NoteOn from leaking a second active logical slot
+    for (auto &existing : logical_) {
+        if (existing.active && existing.gateHeld && existing.key == midiNote)
+            releaseLogicalNote(existing, false);
+    }
+
+    // Polyphonic Legato (Manual pp. 108-109): 1-to-1 parallel replacement of latched (KB Hold / Sustain) chord notes only
     if (polyLegato) {
-        if (prevChordCursor_ < prevChordCount_) {
+        while (prevChordCursor_ < prevChordCount_) {
             const int targetSlot = prevChordSlots_[static_cast<size_t>(prevChordCursor_++)];
-            if (targetSlot >= 0 && targetSlot < MAX_LOGICAL_NOTES && logical_[static_cast<size_t>(targetSlot)].active) {
-                LogicalNote &ln = logical_[static_cast<size_t>(targetSlot)];
-                const int donorSlot = prevChordSlots_[0];
-                const Nl3Voice *donor = nullptr;
-                if (donorSlot >= 0 && logical_[static_cast<size_t>(donorSlot)].voiceCount > 0) {
-                    const int vi = logical_[static_cast<size_t>(donorSlot)].slots[0].voiceIdx;
-                    if (vi >= 0)
-                        donor = &pool_[static_cast<size_t>(vi)];
-                }
-                const bool glideActive = (glideMode != 0);
-                // If already expanded and same chord structure, retarget smoothly preserving envelope phase
-                if (ln.voiceCount > 0) {
-                    retargetExpandedVoices(ln, midiNote, glideActive, true);
-                    ln.holdLatched = false;
-                    lastPolyPitch_ = static_cast<double>(midiNote);
-                    return;
-                }
-                spawnExpandedVoices(ln, midiNote, velocity, lastPolyPitch_, glideActive, true, donor, allowChord);
+            if (targetSlot < 0 || targetSlot >= MAX_LOGICAL_NOTES)
+                continue;
+            LogicalNote &ln = logical_[static_cast<size_t>(targetSlot)];
+            const bool replaceable = ln.active && !ln.gateHeld
+                && (ln.holdLatched || logicalHasSustainedVoice(ln, targetSlot));
+            if (!replaceable)
+                continue;
+
+            const int donorSlot = prevChordSlots_[0];
+            const Nl3Voice *donor = nullptr;
+            if (donorSlot >= 0 && donorSlot < MAX_LOGICAL_NOTES && logical_[static_cast<size_t>(donorSlot)].voiceCount > 0) {
+                const int vi = logical_[static_cast<size_t>(donorSlot)].slots[0].voiceIdx;
+                if (voiceOwnedBy(vi, donorSlot, logical_[static_cast<size_t>(donorSlot)].age))
+                    donor = &pool_[static_cast<size_t>(vi)];
+            }
+            const bool glideActive = (glideMode != 0);
+            if (ln.voiceCount > 0) {
+                retargetExpandedVoices(ln, midiNote, glideActive, true);
+                ln.holdLatched = false;
                 lastPolyPitch_ = static_cast<double>(midiNote);
                 return;
             }
+            spawnExpandedVoices(ln, midiNote, velocity, lastPolyPitch_, glideActive, true, donor, allowChord);
+            lastPolyPitch_ = static_cast<double>(midiNote);
+            return;
         }
     }
 
@@ -613,41 +721,24 @@ void Nl3Engine::triggerPolyNote(int midiNote, int velocity) noexcept
 
     spawnExpandedVoices(ln, midiNote, velocity, startPitch, glideActive, false, nullptr, allowChord);
     lastPolyPitch_ = static_cast<double>(midiNote);
-
-    // Record chord members for subsequent Poly Legato transitions
-    if (polyLegato && prevChordCount_ < MAX_LOGICAL_NOTES)
-        prevChordSlots_[static_cast<size_t>(prevChordCount_++)] = slotIdx;
 }
 
 void Nl3Engine::releasePolyNote(int midiNote) noexcept
 {
     const bool honorSustain = (sustainDown_ && prog_.core[P_ACT_SPEDAL] != 0);
     for (auto &ln : logical_) {
-        if (ln.active && ln.gateHeld && ln.key == midiNote) {
+        if (ln.active && ln.gateHeld && ln.key == midiNote)
             releaseLogicalNote(ln, honorSustain);
-            break;
-        }
     }
 
-    // Reset Poly Legato replacement cursor when transitioning between chords
+    // Rebuild Poly Legato replacement slots from latched / sustained chord when all physical keys lift (Manual p. 109)
     if (prog_.core[P_LEGATO_MODE] != 0) {
-        int stillHeld = 0;
-        for (int i = 0; i < MAX_LOGICAL_NOTES; ++i) {
-            if (logical_[static_cast<size_t>(i)].active
-                && (logical_[static_cast<size_t>(i)].gateHeld || logical_[static_cast<size_t>(i)].holdLatched)) {
-                ++stillHeld;
-            }
-        }
-        if (stillHeld == 0) {
-            prevChordCount_ = 0;
-            prevChordCursor_ = 0;
-        }
-        if (stillHeld > 0 && heldPhysicalKeys_ == 0) {
-            // KB Hold / Sustain keeping previous chord alive for hands-free Poly Legato glide (Manual p. 109)
+        if (heldPhysicalKeys_ == 0) {
             prevChordCount_ = 0;
             prevChordCursor_ = 0;
             for (int i = 0; i < MAX_LOGICAL_NOTES; ++i) {
-                if (logical_[static_cast<size_t>(i)].active && logical_[static_cast<size_t>(i)].holdLatched)
+                const auto &ln = logical_[static_cast<size_t>(i)];
+                if (ln.active && !ln.gateHeld && (ln.holdLatched || logicalHasSustainedVoice(ln, i)))
                     prevChordSlots_[static_cast<size_t>(prevChordCount_++)] = i;
             }
         }
@@ -689,7 +780,23 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
     const bool nl2On = (prog_.core[P_NL2_UNISON] != 0);
     const int kReq = nl2On ? std::clamp(prog_.core[P_NL2_STACK], 1, MAX_STACK_PER_NOTE) : 1;
     const int totalVoices = std::min(chordN * kReq, MAX_STACK_PER_NOTE);
-    const double gainScale = 1.0 / std::sqrt(static_cast<double>(std::max(1, totalVoices)));
+
+    // Precompute center-weighted RMS-normalized voice gains so total power equals 1.0 across Stack 1..24
+    std::array<double, MAX_STACK_PER_NOTE> rawWeights = {};
+    double weightSumSq = 0.0;
+    {
+        int idx = 0;
+        for (int c = 0; c < chordN && idx < totalVoices; ++c) {
+            const int kForNote = std::min(kReq, totalVoices - idx);
+            const double dupW = tables::stackVoiceRawWeight(dupIdx[static_cast<size_t>(c)], dupCount[static_cast<size_t>(c)]);
+            for (int k = 0; k < kForNote; ++k) {
+                const double w = dupW * tables::stackVoiceRawWeight(k, kForNote);
+                rawWeights[static_cast<size_t>(idx++)] = w;
+                weightSumSq += w * w;
+            }
+        }
+    }
+    const double invWeightNorm = 1.0 / std::sqrt(std::max(1.0, weightSumSq));
 
     const double nl3Detune = static_cast<double>(prog_.core[P_NL3_UNISON_DETUNE]);
     const double nl2Detune = static_cast<double>(prog_.core[P_NL2_UNISON_DETUNE]);
@@ -704,6 +811,7 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
     ln.voiceCount = 0;
 
     const int logicalIdx = static_cast<int>(&ln - logical_.data());
+    const bool randomizePhase = (totalVoices > 1);
     int vSerial = 0;
     for (int c = 0; c < chordN && ln.voiceCount < totalVoices; ++c) {
         const int remaining = totalVoices - ln.voiceCount;
@@ -721,17 +829,14 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
                 pan = tables::stackPanPosition(k, kForNote, nl2Spread);
             }
 
-            // Spread starting oscillator phases uniformly across stacked voices to avoid transient click spikes
-            const double phaseOff = (totalVoices > 1)
-                ? (static_cast<double>(vSerial) / static_cast<double>(totalVoices))
-                : 0.0;
+            const double voiceGain = rawWeights[static_cast<size_t>(vSerial)] * invWeightNorm;
             const double voiceStartPitch = glideActive
                 ? (startPitch + static_cast<double>(offsets[static_cast<size_t>(c)]))
                 : static_cast<double>(sounding);
 
             pool_[static_cast<size_t>(poolIdx)].startNote(
                 logicalIdx, baseKey, sounding, velocity, voiceStartPitch,
-                detuneCents, pan, gainScale, ++voiceSeedCounter_, phaseOff,
+                detuneCents, pan, voiceGain, ++voiceSeedCounter_, randomizePhase,
                 legato, legatoDonor, prog_, ln.age);
 
             auto &slot = ln.slots[static_cast<size_t>(ln.voiceCount++)];
@@ -746,34 +851,57 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
     }
 }
 
+double Nl3Engine::computeLogicalWeightNorm(const LogicalNote &ln) const noexcept
+{
+    double sumSq = 0.0;
+    for (int i = 0; i < ln.voiceCount; ++i) {
+        const auto &slot = ln.slots[static_cast<size_t>(i)];
+        const double w = tables::stackVoiceRawWeight(slot.dupIdx, slot.dupCount)
+                       * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count);
+        sumSq += w * w;
+    }
+    return 1.0 / std::sqrt(std::max(1.0, sumSq));
+}
+
+void Nl3Engine::resolveSlotDetunePan(const VoiceExpansionSlot &slot, bool nl2On,
+                                     double nl3Detune, double nl2Detune, double nl2Spread,
+                                     double &detuneCents, double &pan) const noexcept
+{
+    detuneCents = 0.0;
+    pan = 0.0;
+    if (slot.dupCount > 1)
+        detuneCents += tables::stackDetuneCents(slot.dupIdx, slot.dupCount, nl3Detune);
+    if (nl2On && slot.nl2Count > 1) {
+        detuneCents += tables::stackDetuneCents(slot.nl2Idx, slot.nl2Count, nl2Detune);
+        pan = tables::stackPanPosition(slot.nl2Idx, slot.nl2Count, nl2Spread);
+    }
+}
+
 void Nl3Engine::retargetExpandedVoices(LogicalNote &ln, int newBaseKey, bool glideActive, bool legato) noexcept
 {
     ln.key = newBaseKey;
     ln.gateHeld = true;
     ln.holdLatched = false;
-    ln.age = ++ageCounter_;
 
+    const int logicalIdx = static_cast<int>(&ln - logical_.data());
     const bool nl2On = (prog_.core[P_NL2_UNISON] != 0);
     const double nl3Detune = static_cast<double>(prog_.core[P_NL3_UNISON_DETUNE]);
     const double nl2Detune = static_cast<double>(prog_.core[P_NL2_UNISON_DETUNE]);
     const double nl2Spread = static_cast<double>(prog_.core[P_NL2_SPREAD]);
-    const double gainScale = 1.0 / std::sqrt(static_cast<double>(std::max(1, ln.voiceCount)));
+    const double invWeightNorm = computeLogicalWeightNorm(ln);
 
     for (int i = 0; i < ln.voiceCount; ++i) {
         const auto &slot = ln.slots[static_cast<size_t>(i)];
-        if (slot.voiceIdx < 0)
+        if (!voiceOwnedBy(slot.voiceIdx, logicalIdx, ln.age))
             continue;
         const int sounding = std::clamp(newBaseKey + slot.chordOffset, 0, 127);
         double detuneCents = 0.0;
         double pan = 0.0;
-        if (slot.dupCount > 1)
-            detuneCents += tables::stackDetuneCents(slot.dupIdx, slot.dupCount, nl3Detune);
-        if (nl2On && slot.nl2Count > 1) {
-            detuneCents += tables::stackDetuneCents(slot.nl2Idx, slot.nl2Count, nl2Detune);
-            pan = tables::stackPanPosition(slot.nl2Idx, slot.nl2Count, nl2Spread);
-        }
+        resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan);
+        const double voiceGain = tables::stackVoiceRawWeight(slot.dupIdx, slot.dupCount)
+                               * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
         pool_[static_cast<size_t>(slot.voiceIdx)].updateRetarget(
-            newBaseKey, sounding, detuneCents, pan, gainScale, glideActive, legato, prog_);
+            newBaseKey, sounding, detuneCents, pan, voiceGain, glideActive, legato, prog_);
     }
 }
 
@@ -784,38 +912,103 @@ void Nl3Engine::updateHeldStackTuning() noexcept
     const double nl2Detune = static_cast<double>(prog_.core[P_NL2_UNISON_DETUNE]);
     const double nl2Spread = static_cast<double>(prog_.core[P_NL2_SPREAD]);
 
-    for (const auto &ln : logical_) {
+    for (int li = 0; li < MAX_LOGICAL_NOTES; ++li) {
+        const auto &ln = logical_[static_cast<size_t>(li)];
         if (!ln.active)
             continue;
-        const double gainScale = 1.0 / std::sqrt(static_cast<double>(std::max(1, ln.voiceCount)));
+        const double invWeightNorm = computeLogicalWeightNorm(ln);
         for (int i = 0; i < ln.voiceCount; ++i) {
             const auto &slot = ln.slots[static_cast<size_t>(i)];
-            if (slot.voiceIdx < 0)
+            if (!voiceOwnedBy(slot.voiceIdx, li, ln.age))
                 continue;
             double detuneCents = 0.0;
             double pan = 0.0;
-            if (slot.dupCount > 1)
-                detuneCents += tables::stackDetuneCents(slot.dupIdx, slot.dupCount, nl3Detune);
-            if (nl2On && slot.nl2Count > 1) {
-                detuneCents += tables::stackDetuneCents(slot.nl2Idx, slot.nl2Count, nl2Detune);
-                pan = tables::stackPanPosition(slot.nl2Idx, slot.nl2Count, nl2Spread);
-            }
-            pool_[static_cast<size_t>(slot.voiceIdx)].updateStackParams(detuneCents, pan, gainScale);
+            resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan);
+            const double voiceGain = tables::stackVoiceRawWeight(slot.dupIdx, slot.dupCount)
+                                   * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
+            pool_[static_cast<size_t>(slot.voiceIdx)].updateStackParams(detuneCents, pan, voiceGain);
         }
+    }
+}
+
+bool Nl3Engine::voiceOwnedBy(int voiceIdx, int logicalIdx, uint64_t age) const noexcept
+{
+    if (voiceIdx < 0 || voiceIdx >= VOICE_POOL_SIZE)
+        return false;
+    const auto &v = pool_[static_cast<size_t>(voiceIdx)];
+    return v.logicalId() == logicalIdx && v.age() == age;
+}
+
+bool Nl3Engine::logicalHasSustainedVoice(const LogicalNote &ln, int logicalIdx) const noexcept
+{
+    for (int i = 0; i < ln.voiceCount; ++i) {
+        const int vi = ln.slots[static_cast<size_t>(i)].voiceIdx;
+        if (voiceOwnedBy(vi, logicalIdx, ln.age)
+            && pool_[static_cast<size_t>(vi)].isActive()
+            && pool_[static_cast<size_t>(vi)].isSustainHeld()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Nl3Engine::removeMonoKey(int midiNote) noexcept
+{
+    for (int i = 0; i < monoKeyCount_; ++i) {
+        if (monoKeys_[static_cast<size_t>(i)] != midiNote)
+            continue;
+        for (int j = i + 1; j < monoKeyCount_; ++j) {
+            monoKeys_[static_cast<size_t>(j - 1)] = monoKeys_[static_cast<size_t>(j)];
+            monoVels_[static_cast<size_t>(j - 1)] = monoVels_[static_cast<size_t>(j)];
+        }
+        --monoKeyCount_;
+        return;
     }
 }
 
 void Nl3Engine::releaseLogicalNote(LogicalNote &ln, bool honorSustain) noexcept
 {
+    const int logicalIdx = static_cast<int>(&ln - logical_.data());
     ln.gateHeld = false;
     ln.holdLatched = false;
     for (int i = 0; i < ln.voiceCount; ++i) {
         const int vi = ln.slots[static_cast<size_t>(i)].voiceIdx;
-        if (vi >= 0)
+        if (voiceOwnedBy(vi, logicalIdx, ln.age))
             pool_[static_cast<size_t>(vi)].releaseNote(honorSustain);
     }
     if (!honorSustain)
         ln.active = false;
+}
+
+void Nl3Engine::releaseAllLogicalNotes(bool honorSustain) noexcept
+{
+    for (auto &ln : logical_) {
+        if (ln.active)
+            releaseLogicalNote(ln, honorSustain);
+    }
+}
+
+void Nl3Engine::rebuildArpHeldFromPhysical() noexcept
+{
+    const int activeArpNote = arp_.activeNote();
+    if (activeArpNote >= 0)
+        releaseNoteInternal(activeArpNote, true);
+    arp_.clearHeldNotes();
+    const bool clkKeySync = (prog_.core[P_CLOCK_KEY_SYNC] != 0);
+    const int vel = std::clamp(static_cast<int>(std::lround(lastVelocity01_ * 127.0)), 1, 127);
+    for (int k = 0; k < 128; ++k) {
+        if (!physicalKeyDown_[static_cast<size_t>(k)])
+            continue;
+        if (prog_.core[P_CHORD_MEM] != 0 && prog_.chordCount > 0) {
+            for (int i = 0; i < prog_.chordCount; ++i) {
+                const int cn = k + static_cast<int>(prog_.chordPositions[static_cast<size_t>(i)]);
+                if (cn >= 0 && cn <= 127)
+                    arp_.addHeldNote(cn, vel, clkKeySync);
+            }
+            continue;
+        }
+        arp_.addHeldNote(k, vel, clkKeySync);
+    }
 }
 
 void Nl3Engine::releaseKbHeldNotes() noexcept
@@ -1022,10 +1215,10 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
                 const ArpStepEvent ev = arp_.stepSample(prog_, effBpm, curPpq, !useInternalClk);
                 if (ev.noteOn || ev.noteOff) {
                     if (chunk == 0) {
-                        if (ev.noteOff && ev.note >= 0)
-                            releaseNoteInternal(ev.note, true);
-                        if (ev.noteOn && ev.note >= 0)
-                            triggerNoteInternal(ev.note, ev.velocity, true);
+                        if (ev.noteOff && ev.offNote >= 0)
+                            releaseNoteInternal(ev.offNote, true);
+                        if (ev.noteOn && ev.onNote >= 0)
+                            triggerNoteInternal(ev.onNote, ev.velocity, true);
                         ++chunk;
                         continue;
                     }
@@ -1088,22 +1281,23 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
             blockPeakR = std::max(blockPeakR, std::abs(fR));
         }
 
-        if (pendingEv.noteOff && pendingEv.note >= 0)
-            releaseNoteInternal(pendingEv.note, true);
-        if (pendingEv.noteOn && pendingEv.note >= 0)
-            triggerNoteInternal(pendingEv.note, pendingEv.velocity, true);
+        if (pendingEv.noteOff && pendingEv.offNote >= 0)
+            releaseNoteInternal(pendingEv.offNote, true);
+        if (pendingEv.noteOn && pendingEv.onNote >= 0)
+            triggerNoteInternal(pendingEv.onNote, pendingEv.velocity, true);
 
         offset += chunk;
     }
 
-    // Reclaim logical slots whose voices have all gone idle
-    for (auto &ln : logical_) {
+    // Reclaim logical slots whose owned voices have all gone idle
+    for (int li = 0; li < MAX_LOGICAL_NOTES; ++li) {
+        auto &ln = logical_[static_cast<size_t>(li)];
         if (!ln.active || ln.gateHeld || ln.holdLatched)
             continue;
         bool anyAlive = false;
         for (int i = 0; i < ln.voiceCount; ++i) {
             const int vi = ln.slots[static_cast<size_t>(i)].voiceIdx;
-            if (vi >= 0 && pool_[static_cast<size_t>(vi)].isActive()) {
+            if (voiceOwnedBy(vi, li, ln.age) && pool_[static_cast<size_t>(vi)].isActive()) {
                 anyAlive = true;
                 break;
             }

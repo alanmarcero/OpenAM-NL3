@@ -83,6 +83,10 @@ public:
         stackDetuneCents_ = 0.0;
         stackPan_ = 0.0;
         stackGain_ = 1.0;
+        driftPhase_ = 0.0;
+        driftInc_ = 0.0;
+        driftDepthCents_ = 0.0;
+        cachedDriftCents_ = 0.0;
         age_ = 0;
         ctrlCountdown_ = 0;
         ampEnv_.reset();
@@ -98,7 +102,7 @@ public:
 
     void startNote(int logicalId, int baseKey, int soundingNote, int velocity,
                    double startPitch, double detuneCents, double pan, double gainScale,
-                   uint32_t seedOffset, double phaseOffset, bool legato,
+                   uint32_t seedOffset, bool randomizePhase, bool legato,
                    const Nl3Voice *legatoDonor, const Program &p, uint64_t age) noexcept
     {
         active_ = true;
@@ -117,17 +121,31 @@ public:
         ctrlCountdown_ = 0;
 
         if (!legato) {
-            osc1x_.reset(seedOffset, phaseOffset);
-            osc2x_.reset(seedOffset, phaseOffset);
+            osc1x_.reset(seedOffset, randomizePhase);
+            osc2x_.reset(seedOffset, randomizePhase);
             filt1x_.reset();
             filt2x_.reset();
             osHist_.fill(0.0);
             osHistIdx_ = 0;
             dcPrevX_ = 0.0;
             dcPrevY_ = 0.0;
+            driftDepthCents_ = randomizePhase ? 0.45 : 0.0;
+            cachedDriftCents_ = 0.0;
+            if (randomizePhase) {
+                uint32_t h = (seedOffset + 1U) * 2654435761U;
+                h ^= h >> 16;
+                driftPhase_ = static_cast<double>(h & 0xFFFFU) * (1.0 / 65536.0);
+                const double rateHz = 0.17 + 0.30 * (static_cast<double>((h >> 16) & 0xFFFFU) * (1.0 / 65536.0));
+                driftInc_ = rateHz * static_cast<double>(CTRL_INTERVAL) * invSr_;
+                cachedDriftCents_ = driftDepthCents_ * std::sin(tables::TWO_PI * driftPhase_);
+            }
             ampEnv_.trigger(false);
             filtEnv_.trigger(false);
             modEnv_.trigger(false);
+            if (randomizePhase) {
+                lfo1_.randomizeFreePhase(seedOffset, p.core[P_LFO1_ENV_KBS], p.core[P_LFO1_SYNC] != 0);
+                lfo2_.randomizeFreePhase(seedOffset ^ 0x5A5A5A5AU, p.core[P_LFO2_ENV_KBS], p.core[P_LFO2_SYNC] != 0);
+            }
             lfo1_.triggerOnNote(p.core[P_LFO1_ENV_KBS], p.core[P_LFO1_SYNC] != 0);
             lfo2_.triggerOnNote(p.core[P_LFO2_ENV_KBS], p.core[P_LFO2_SYNC] != 0);
             return;
@@ -155,10 +173,11 @@ public:
         stackDetuneCents_ = detuneCents;
         stackPan_ = pan;
         stackGain_ = gainScale;
+        active_ = true;
         gateHeld_ = true;
         sustainHeld_ = false;
         ctrlCountdown_ = 0;
-        if (!legato) {
+        if (!legato || ampEnv_.isIdle()) {
             ampEnv_.trigger(false);
             filtEnv_.trigger(false);
             modEnv_.trigger(false);
@@ -182,6 +201,7 @@ public:
             sustainHeld_ = true;
             return;
         }
+        sustainHeld_ = false;
         ampEnv_.release();
         filtEnv_.release();
         modEnv_.release();
@@ -201,6 +221,7 @@ public:
 
     bool isActive() const noexcept { return active_; }
     bool isGateHeld() const noexcept { return gateHeld_; }
+    bool isSustainHeld() const noexcept { return sustainHeld_; }
     int logicalId() const noexcept { return logicalId_; }
     int baseKey() const noexcept { return baseKey_; }
     int soundingNote() const noexcept { return soundingNote_; }
@@ -355,7 +376,8 @@ public:
                 if (menvDest == 10) oscMixOffset += menvMod;
 
                 const double commonNote = currentPitch_ + octaveShiftSemi + ctx.pitchBendSemi
-                                        + vibBuf[sIdx] + ctx.masterTuneSemi + (stackDetuneCents_ * 0.01);
+                                        + vibBuf[sIdx] + ctx.masterTuneSemi
+                                        + ((stackDetuneCents_ + cachedDriftCents_) * 0.01);
                 if (needPitchUpdate || osc1PitchSemi != 0.0 || osc2PitchSemi != 0.0) {
                     const double baseHz = tables::midiNoteToHz(commonNote);
                     oi.osc1FreqHz = (osc1PitchSemi == 0.0) ? baseHz : tables::midiNoteToHz(commonNote + osc1PitchSemi);
@@ -485,9 +507,16 @@ private:
         menvAmtCached_ = morphCached_.slotVal[MS_MENV_AMT];
         fEnvAmtCached_ = morphCached_.slotVal[MS_FENV_AMT] * ((p.core[P_FENV_VEL] != 0) ? velocity01_ : 1.0);
 
+        if (driftDepthCents_ > 0.0) {
+            driftPhase_ += driftInc_;
+            if (driftPhase_ >= 1.0)
+                driftPhase_ -= std::floor(driftPhase_);
+            cachedDriftCents_ = driftDepthCents_ * std::sin(tables::TWO_PI * driftPhase_);
+        }
+
         const double octaveShiftSemi = static_cast<double>((p.core[P_OCTAVE_SHIFT] - 2) * 12);
         const double commonNote = currentPitch_ + octaveShiftSemi + ctx.pitchBendSemi
-                                + ctx.masterTuneSemi + (stackDetuneCents_ * 0.01);
+                                + ctx.masterTuneSemi + ((stackDetuneCents_ + cachedDriftCents_) * 0.01);
         const double baseHz = tables::midiNoteToHz(commonNote);
 
         OscModInputs oi;
@@ -609,6 +638,10 @@ private:
     double stackDetuneCents_ = 0.0;
     double stackPan_ = 0.0;
     double stackGain_ = 1.0;
+    double driftPhase_ = 0.0;
+    double driftInc_ = 0.0;
+    double driftDepthCents_ = 0.0;
+    double cachedDriftCents_ = 0.0;
     uint64_t age_ = 0;
 
     int ctrlCountdown_ = 0;

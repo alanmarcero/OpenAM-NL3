@@ -67,16 +67,28 @@ public:
         syncedNoiseStepInc_ = 44100.0 * invSr_;
     }
 
-    void reset(uint32_t seedOffset, double initialPhaseOffset = 0.0) noexcept
+    void reset(uint32_t seedOffset, bool randomizePhase = false) noexcept
     {
-        const double ph = wrap01(initialPhaseOffset);
-        osc1Phase_ = ph;
-        osc1SyncPhase_ = ph;
-        osc1BPhase_ = ph;
-        osc2Phase_ = ph;
-        osc2SyncPhase_ = ph;
-        osc2BPhase_ = ph;
-        dmPhase_ = 0.0;
+        if (!randomizePhase) {
+            osc1Phase_ = 0.0;
+            osc1SyncPhase_ = 0.0;
+            osc1BPhase_ = 0.0;
+            osc2Phase_ = 0.0;
+            osc2SyncPhase_ = 0.0;
+            osc2BPhase_ = 0.0;
+            dmPhase_ = 0.0;
+        }
+        if (randomizePhase) {
+            // Uncorrelated SplitMix64 phases per oscillator eliminate k/N fundamental cancellation on stacked attacks
+            uint64_t st = static_cast<uint64_t>(seedOffset) * 0x9E3779B97F4A7C15ULL + 0xA0761D6478BD642FULL;
+            osc1Phase_ = nextPhase01(st);
+            osc1SyncPhase_ = nextPhase01(st);
+            osc1BPhase_ = nextPhase01(st);
+            osc2Phase_ = nextPhase01(st);
+            osc2SyncPhase_ = nextPhase01(st);
+            osc2BPhase_ = nextPhase01(st);
+            dmPhase_ = nextPhase01(st);
+        }
 
         osc1SineFb1_ = 0.0;
         osc1SineFb2_ = 0.0;
@@ -174,6 +186,16 @@ private:
     {
         p -= std::floor(p);
         return p < 0.0 ? p + 1.0 : p;
+    }
+
+    static inline double nextPhase01(uint64_t &state) noexcept
+    {
+        state += 0x9E3779B97F4A7C15ULL;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z ^= (z >> 31);
+        return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
     }
 
     static inline double polyBlep(double t, double dt) noexcept

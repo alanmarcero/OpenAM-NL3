@@ -526,7 +526,7 @@ void testDualUnisonChordMonoAndArp()
         for (int s = 0; s < 3000 && seq.size() < 6; ++s) {
             const auto ev = arp.stepSample(p, 120.0, static_cast<double>(s) / 500.0, true);
             if (ev.noteOn)
-                seq.push_back(ev.note);
+                seq.push_back(ev.onNote);
         }
         const std::vector<int> expected = {60, 64, 67, 64, 67, 69};
         CHECK(seq == expected, "Sliding-Window Sub-Arp failed Manual p. 100 C-E-G-A W=3 sequence");
@@ -544,10 +544,246 @@ void testDualUnisonChordMonoAndArp()
         for (int s = 0; s < 3000 && seq.size() < 4; ++s) {
             const auto ev = arp.stepSample(p, 120.0, static_cast<double>(s) / 500.0, true);
             if (ev.noteOn)
-                seq.push_back(ev.note);
+                seq.push_back(ev.onNote);
         }
         const std::vector<int> expectedMask = {60, 64, 69, 60};
         CHECK(seq == expectedMask, "Arp Mask muted step must STILL advance note cursor (C, E, [skip G], A, C)");
+    }
+}
+
+void testNoHangingNotes()
+{
+    constexpr double SR = 44100.0;
+    std::vector<float> L(512), R(512);
+
+    auto assertSilent = [&](nl3::Nl3Engine &eng, const char *label) {
+        for (int b = 0; b < 120; ++b)
+            eng.process(L.data(), R.data(), 512);
+        const auto tel = eng.getTelemetry();
+        CHECK(tel.activeLogicalNotes == 0 && tel.activeVoices == 0 && computeRms(L) < 1e-4,
+              std::string("Hanging note detected in scenario: ") + label);
+    };
+
+    // 1. Mono -> Poly -> Mono while key held (ghost key in monoKeys_)
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 1;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(48, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_MONO_MODE, 0);
+        eng.noteOff(48);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_MONO_MODE, 1);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(60);
+        assertSilent(eng, "Mono->Poly->Mono ghost key");
+    }
+
+    // 2. Poly -> Mono while chord held (orphaned logical_[1..23])
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 0;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(60, 100);
+        eng.noteOn(64, 100);
+        eng.noteOn(67, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_MONO_MODE, 1);
+        eng.noteOff(60);
+        eng.noteOff(64);
+        eng.noteOff(67);
+        assertSilent(eng, "Poly->Mono orphaned slots");
+    }
+
+    // 3. Duplicate / overlapping same-pitch NoteOn followed by single NoteOff
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(60);
+        assertSilent(eng, "Duplicate NoteOn + single NoteOff");
+    }
+
+    // 4. Arp Host Sync PPQ jump (simultaneous offNote + onNote must release old note!)
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_ARP_RUN] = 1;
+        p.core[nl3::P_ARP_SYNC] = 1;
+        p.core[nl3::P_ARP_SYNC_DIV] = 120;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.setHostClock(120.0, 0.0, true);
+        eng.noteOn(60, 100);
+        eng.noteOn(64, 100);
+        eng.noteOn(67, 100);
+        eng.process(L.data(), R.data(), 128);
+        eng.setHostClock(120.0, 1.0, true);
+        eng.process(L.data(), R.data(), 128);
+        eng.noteOff(60);
+        eng.noteOff(64);
+        eng.noteOff(67);
+        assertSilent(eng, "Arp Host Sync PPQ jump");
+    }
+
+    // 5. Hold note -> Arp ON -> release
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_ARP_RUN, 1);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(60);
+        assertSilent(eng, "Hold note -> Arp ON -> release");
+    }
+
+    // 6. Arp + ChordMem ON -> ChordMem OFF -> release
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_ARP_RUN] = 1;
+        p.core[nl3::P_CHORD_MEM] = 1;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_CHORD_MEM, 0);
+        eng.noteOff(60);
+        assertSilent(eng, "Arp+ChordMem toggle while held");
+    }
+
+    // 7. Mono + KB Hold -> release -> KB Hold OFF -> play & release new note
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 1;
+        p.core[nl3::P_KB_HOLD] = 1;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(48, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(48);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_KB_HOLD, 0);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(60);
+        assertSilent(eng, "Mono + KB Hold ghost key");
+    }
+
+    // 8. Sustain held -> ACT_SPEDAL turned OFF + Reset All Controllers (CC 121)
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.setSustain(true);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(60);
+        eng.process(L.data(), R.data(), 512);
+        eng.setParam(nl3::P_ACT_SPEDAL, 0);
+        assertSilent(eng, "Sustain held -> ACT_SPEDAL OFF");
+
+        eng.setParam(nl3::P_ACT_SPEDAL, 1);
+        eng.setSustain(true);
+        eng.noteOn(64, 100);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOff(64);
+        eng.process(L.data(), R.data(), 512);
+        eng.resetControllers();
+        assertSilent(eng, "Sustain held -> CC 121 Reset All Controllers");
+    }
+
+    // 9. Poly Legato preserves finger-held chords (never hijacks held note) and releases cleanly
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 0;
+        p.core[nl3::P_LEGATO_MODE] = 1;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOn(60, 100);
+        eng.noteOn(64, 100);
+        eng.noteOn(67, 100);
+        eng.process(L.data(), R.data(), 256);
+        CHECK(eng.getTelemetry().activeLogicalNotes == 3, "Poly Legato must allow 3-note finger-held chord without hijacking");
+        eng.noteOff(60);
+        eng.noteOff(64);
+        eng.noteOff(67);
+        assertSilent(eng, "Poly Legato 3-note chord release");
+    }
+
+    // 10. Live multi-mode switching stress test (deterministic PRNG)
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        uint32_t s = 0x13579BDFU;
+        auto nextU = [&]() noexcept {
+            s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+            return s;
+        };
+        bool down[128] = {};
+        bool sus = false;
+        for (int step = 0; step < 300; ++step) {
+            const uint32_t r = nextU() % 100U;
+            if (r < 8U) {
+                sus = !sus;
+                eng.setSustain(sus);
+            }
+            if (r >= 8U && r < 18U) {
+                const uint32_t w = nextU() % 4U;
+                if (w == 0U) eng.setParam(nl3::P_MONO_MODE, static_cast<int>(nextU() & 1U));
+                if (w == 1U) eng.setParam(nl3::P_LEGATO_MODE, static_cast<int>(nextU() & 1U));
+                if (w == 2U) eng.setParam(nl3::P_ARP_RUN, static_cast<int>(nextU() & 1U));
+                if (w == 3U) eng.setParam(nl3::P_CHORD_MEM, static_cast<int>(nextU() & 1U));
+            }
+            if (r >= 18U && r < 60U) {
+                const int n = 48 + static_cast<int>(nextU() % 24U);
+                eng.noteOn(n, 100);
+                down[n] = true;
+            }
+            if (r >= 60U) {
+                const int n = 48 + static_cast<int>(nextU() % 24U);
+                if (down[n]) {
+                    eng.noteOff(n);
+                    down[n] = false;
+                }
+            }
+            eng.process(L.data(), R.data(), 256);
+        }
+        eng.setSustain(false);
+        for (int n = 0; n < 128; ++n) {
+            if (down[n])
+                eng.noteOff(n);
+        }
+        assertSilent(eng, "300-step multi-mode switching stress");
     }
 }
 
@@ -626,6 +862,141 @@ void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
     std::printf("  256-patch sweep (44.1k + 96k): %d renders finite, maxPeak=%.4f (< 1.0)\n", totalTested, maxPeakAll);
 }
 
+void testUnisonStackAudioQuality()
+{
+    constexpr double SR = 44100.0;
+
+    // 1. Irrational asymmetric center-clustered detune spacing (strictly monotonic, no exact mirror lockstep)
+    {
+        double prev = -1e9;
+        for (int i = 0; i < 8; ++i) {
+            const double d = nl3::tables::stackDetuneCents(i, 8, 48.0);
+            CHECK(d > prev, "stackDetuneCents must be strictly monotonic across stack voices");
+            prev = d;
+        }
+        const double d0 = nl3::tables::stackDetuneCents(0, 8, 48.0);
+        const double d7 = nl3::tables::stackDetuneCents(7, 8, 48.0);
+        CHECK(std::abs(d0 + d7) > 0.1, "Outer stack detune pairs must be asymmetric to prevent lockstep phasing");
+        CHECK(std::abs(nl3::tables::stackDetuneCents(3, 7, 48.0)) < 1e-9,
+              "Odd stack center voice must stay anchored at 0 cents");
+    }
+
+    // 2. Attack fundamental preservation: random uncorrelated phases must NOT cancel fundamental at note onset
+    auto avgOnsetFund = [&](int stackCount) {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_NL2_UNISON] = (stackCount > 1) ? 1 : 0;
+        p.core[nl3::P_NL2_STACK] = stackCount;
+        p.core[nl3::P_NL2_UNISON_DETUNE] = 32;
+        p.core[nl3::P_NL2_SPREAD] = 100;
+        p.core[nl3::P_AENV_ATK] = 0;
+        p.core[nl3::P_AENV_REL] = 5;
+        p.core[nl3::P_FILT_FREQ1] = 127;
+        p.core[nl3::P_QUALITY] = 0;
+        eng.loadProgram(p, false);
+
+        constexpr int ONSET_N = 1024;
+        std::vector<float> L(ONSET_N), R(ONSET_N);
+        std::vector<double> dL(ONSET_N), dR(ONSET_N);
+        double sumMag = 0.0;
+        constexpr int TRIALS = 6;
+        for (int t = 0; t < TRIALS; ++t) {
+            eng.panic();
+            eng.noteOn(60, 100);
+            eng.process(L.data(), R.data(), ONSET_N);
+            for (int i = 0; i < ONSET_N; ++i) {
+                dL[static_cast<size_t>(i)] = static_cast<double>(L[static_cast<size_t>(i)]);
+                dR[static_cast<size_t>(i)] = static_cast<double>(R[static_cast<size_t>(i)]);
+            }
+            sumMag += 0.5 * (computeDftMag(dL, SR, 261.625565) + computeDftMag(dR, SR, 261.625565));
+        }
+        return sumMag / static_cast<double>(TRIALS);
+    };
+
+    const double fund1 = avgOnsetFund(1);
+    const double fund4 = avgOnsetFund(4);
+    const double fund8 = avgOnsetFund(8);
+    const double fund24 = avgOnsetFund(24);
+    CHECK(fund4 > fund1 * 0.45 && fund8 > fund1 * 0.45 && fund24 > fund1 * 0.45,
+          "Unison stack attack fundamental must not suffer k/N phase cancellation");
+
+    // 3. Sustained RMS stability, loudness parity, stereo width & mono compatibility (alone and with NL3 UNISON)
+    auto measureStack = [&](int stackCount, bool nl3UnisonOn) {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_NL3_UNISON] = nl3UnisonOn ? 1 : 0;
+        p.core[nl3::P_NL3_UNISON_DETUNE] = 36;
+        p.core[nl3::P_NL2_UNISON] = (stackCount > 1) ? 1 : 0;
+        p.core[nl3::P_NL2_STACK] = stackCount;
+        p.core[nl3::P_NL2_UNISON_DETUNE] = 36;
+        p.core[nl3::P_NL2_SPREAD] = 100;
+        p.core[nl3::P_AENV_ATK] = 0;
+        p.core[nl3::P_FILT_FREQ1] = 127;
+        p.core[nl3::P_QUALITY] = 0;
+        eng.loadProgram(p, false);
+        eng.noteOn(60, 100);
+
+        constexpr int TOTAL = 65536;
+        constexpr int FRAME = 2048;
+        std::vector<float> L(TOTAL), R(TOTAL);
+        for (int off = 0; off < TOTAL; off += 512)
+            eng.process(L.data() + off, R.data() + off, 512);
+
+        double sumL2 = 0.0, sumM2 = 0.0, sumS2 = 0.0;
+        double minFrameRms = 1e9, sumFrameRms = 0.0;
+        int nFrames = 0;
+        for (int off = 4096; off + FRAME <= TOTAL; off += FRAME) {
+            double fE = 0.0;
+            for (int i = 0; i < FRAME; ++i) {
+                const double l = static_cast<double>(L[static_cast<size_t>(off + i)]);
+                const double r = static_cast<double>(R[static_cast<size_t>(off + i)]);
+                const double m = 0.5 * (l + r);
+                const double s = 0.5 * (l - r);
+                sumL2 += l * l;
+                sumM2 += m * m;
+                sumS2 += s * s;
+                fE += 0.5 * (l * l + r * r);
+            }
+            const double fr = std::sqrt(fE / static_cast<double>(FRAME));
+            minFrameRms = std::min(minFrameRms, fr);
+            sumFrameRms += fr;
+            ++nFrames;
+        }
+        const double meanFrameRms = sumFrameRms / static_cast<double>(std::max(1, nFrames));
+        const double nSamp = static_cast<double>(nFrames * FRAME);
+        struct Stats { double rmsL; double minToMean; double sideRatio; double monoRatio; };
+        return Stats{
+            std::sqrt(sumL2 / nSamp),
+            minFrameRms / std::max(1e-9, meanFrameRms),
+            std::sqrt(sumS2 / std::max(1e-12, sumL2)),
+            std::sqrt(sumM2 / std::max(1e-12, sumL2))
+        };
+    };
+
+    const auto s1 = measureStack(1, false);
+    const auto s8 = measureStack(8, false);
+    const auto s24 = measureStack(24, false);
+    const auto s8Both = measureStack(8, true);
+
+    std::printf("  Unison quality: fund1=%.4f fund4=%.4f fund8=%.4f fund24=%.4f | "
+                "s1(rms=%.4f min=%.3f) s8(rms=%.4f min=%.3f side=%.3f mono=%.3f) "
+                "s24(rms=%.4f min=%.3f side=%.3f mono=%.3f) both(side=%.3f)\n",
+                fund1, fund4, fund8, fund24,
+                s1.rmsL, s1.minToMean,
+                s8.rmsL, s8.minToMean, s8.sideRatio, s8.monoRatio,
+                s24.rmsL, s24.minToMean, s24.sideRatio, s24.monoRatio,
+                s8Both.sideRatio);
+
+    CHECK(s8.rmsL > s1.rmsL * 0.70 && s8.rmsL < s1.rmsL * 1.30, "8-voice stack loudness must stay matched to 1-voice");
+    CHECK(s24.rmsL > s1.rmsL * 0.70 && s24.rmsL < s1.rmsL * 1.30, "24-voice stack loudness must stay matched to 1-voice");
+    CHECK(s8.minToMean > 0.60 && s24.minToMean > 0.65, "Sustained unison stack must stay free of deep phaser dropout valleys");
+    CHECK(s8.sideRatio > 0.45 && s24.sideRatio > 0.45, "Unison stack with 100% Spread must deliver wide stereo image");
+    CHECK(s8.monoRatio > 0.50 && s24.monoRatio > 0.50, "Unison stack must retain solid mono compatibility");
+    CHECK(s8Both.sideRatio > 0.45, "Layering classic NL3 UNISON over Unison Stack must preserve wide stereo separation");
+}
+
 void benchmarkCpuRtf()
 {
     constexpr double SR = 48000.0;
@@ -680,6 +1051,8 @@ int main(int argc, char **argv)
     testFilters();
     testModulationAndMorphPolarities();
     testDualUnisonChordMonoAndArp();
+    testNoHangingNotes();
+    testUnisonStackAudioQuality();
     testAll256AlanPatchesAndBlockSize(presetsDir);
     benchmarkCpuRtf();
 

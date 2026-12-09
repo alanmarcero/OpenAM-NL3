@@ -51,7 +51,8 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
 
 // Top-row 11.6 mm fluted performance pot with white pointer stripe (optional Master Level curved wedge)
 void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float norm01,
-                        bool masterWedge = false, bool hovered = false, bool locked = false);
+                        bool masterWedge = false, bool hovered = false, bool locked = false,
+                        bool dimmed = false);
 
 // Large 22.0 mm smooth-skirt Rotary Dial with recessed concave finger dimple
 void drawRotaryDial(juce::Graphics &g, juce::Point<float> centerMm, float angleRad, bool hovered = false);

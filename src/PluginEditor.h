@@ -81,6 +81,8 @@ private:
     juce::Point<float> panelPosFromEvent(const juce::MouseEvent &e) const noexcept;
     int resolveBaseEncoderParam(int encIdx) const noexcept;
     int resolveEncoderParam(int encIdx) const noexcept;
+    int resolveTopKnobParam(int knobIdx) const noexcept;
+    void syncStackAutoEnable(int stackVal);
     int hitEncoder(juce::Point<float> mm) const noexcept;
     int hitTopKnob(juce::Point<float> mm) const noexcept;
     int hitButton(juce::Point<float> mm) const noexcept;
