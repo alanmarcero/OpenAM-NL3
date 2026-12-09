@@ -14,3 +14,13 @@ add_executable(sysex_tests
     ../dsp/Nl3Syx.cpp
 )
 target_include_directories(sysex_tests PRIVATE ../dsp)
+
+add_executable(engine_tests
+    engine_tests.cpp
+    ../dsp/Nl3Params.cpp
+    ../dsp/Nl3Program.cpp
+    ../dsp/Nl3Syx.cpp
+    ../dsp/Nl3Engine.cpp
+)
+target_include_directories(engine_tests PRIVATE ../dsp)
+target_compile_options(engine_tests PRIVATE -O2)

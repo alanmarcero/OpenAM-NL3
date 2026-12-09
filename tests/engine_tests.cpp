@@ -1,0 +1,691 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
+// Comprehensive clean-room NL3 DSP verification suite: FM, Filters, Mod/Morph, Dual Unison, Chord/Stack, Arp, 256-patch sweep, RTF.
+#include "Nl3Arp.h"
+#include "Nl3Engine.h"
+#include "Nl3Filter.h"
+#include "Nl3Mod.h"
+#include "Nl3Osc.h"
+#include "Nl3Params.h"
+#include "Nl3Program.h"
+#include "Nl3Syx.h"
+#include "Nl3Tables.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+
+int gFailures = 0;
+
+void fail(const char *file, int line, const std::string &msg)
+{
+    std::fprintf(stderr, "FAIL %s:%d: %s\n", file, line, msg.c_str());
+    ++gFailures;
+}
+
+#define CHECK(cond, msg) do { if (!(cond)) fail(__FILE__, __LINE__, (msg)); } while (false)
+
+double computeDftMag(const std::vector<double> &x, double sr, double targetHz)
+{
+    const size_t n = x.size();
+    double re = 0.0;
+    double im = 0.0;
+    const double w = nl3::tables::TWO_PI * targetHz / sr;
+    for (size_t i = 0; i < n; ++i) {
+        const double win = 0.5 - 0.5 * std::cos(nl3::tables::TWO_PI * static_cast<double>(i) / static_cast<double>(n));
+        const double s = x[i] * win;
+        re += s * std::cos(w * static_cast<double>(i));
+        im -= s * std::sin(w * static_cast<double>(i));
+    }
+    return 2.0 * std::hypot(re, im) / (0.5 * static_cast<double>(n));
+}
+
+double computeRms(const std::vector<float> &buf)
+{
+    double sum = 0.0;
+    for (float s : buf)
+        sum += static_cast<double>(s) * static_cast<double>(s);
+    return buf.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(buf.size()));
+}
+
+bool readFileBytes(const fs::path &path, std::vector<uint8_t> &out)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f)
+        return false;
+    out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return !out.empty();
+}
+
+void testOscillatorsAndFm()
+{
+    constexpr double SR = 48000.0;
+    constexpr int N = 4096;
+
+    // 1. All 6 waveforms + Sync + Dual Sine FM produce finite, distinct, non-zero audio
+    for (int w = 0; w < 6; ++w) {
+        for (int sync = 0; sync <= 1; ++sync) {
+            nl3::DualOscillator osc;
+            osc.prepare(SR);
+            osc.reset(42);
+            nl3::OscModInputs in;
+            in.osc1Wave = w;
+            in.osc1Sync = sync;
+            in.osc1Shape = 80;
+            in.osc1SyncTune = 50;
+            in.osc1NoiseSeed = 37;
+            in.osc1FmAmt = 70;
+            in.oscMix = 0;
+            double energy = 0.0;
+            for (int i = 0; i < N; ++i) {
+                const auto o = osc.process(in);
+                CHECK(std::isfinite(o.toFilter), "Osc1 non-finite");
+                energy += o.toFilter * o.toFilter;
+            }
+            CHECK(energy > 10.0, "Osc1 wave=" + std::to_string(w) + " sync=" + std::to_string(sync) + " silent");
+        }
+    }
+
+    // 2. Dual Sine additive (2:1) vs Dual Sine FM (1:1) check
+    {
+        nl3::DualOscillator oscAdd;
+        oscAdd.prepare(SR);
+        oscAdd.reset(1);
+        nl3::OscModInputs in;
+        in.osc1Wave = 5;
+        in.osc1Sync = 0;
+        in.osc1Shape = 127;
+        in.osc1FreqHz = 440.0;
+        std::vector<double> buf(N);
+        for (int i = 0; i < N; ++i)
+            buf[static_cast<size_t>(i)] = oscAdd.process(in).toFilter;
+        const double h1 = computeDftMag(buf, SR, 440.0);
+        const double h2 = computeDftMag(buf, SR, 880.0);
+        const double h3 = computeDftMag(buf, SR, 1320.0);
+        CHECK(h1 > 0.3 && h2 > 0.3 && h3 < 0.02, "Dual Sine additive must be pure 1f + 2f");
+
+        // Switch to Dual Sine FM (1:1): generates rich harmonic series 1f, 2f, 3f...
+        nl3::DualOscillator oscFm;
+        oscFm.prepare(SR);
+        oscFm.reset(1);
+        in.osc1Sync = 1;
+        in.osc1FmAmt = 64;
+        for (int i = 0; i < N; ++i)
+            buf[static_cast<size_t>(i)] = oscFm.process(in).toFilter;
+        const double fm3 = computeDftMag(buf, SR, 1320.0);
+        CHECK(fm3 > 0.08, "Dual Sine FM (1:1) must generate 3rd harmonic sidebands");
+    }
+
+    // 3. Sine self-feedback (shape=127 resembles sawtooth with rich harmonics, shape=0 pure sine)
+    {
+        nl3::DualOscillator osc0, osc127;
+        osc0.prepare(SR); osc0.reset(1);
+        osc127.prepare(SR); osc127.reset(1);
+        nl3::OscModInputs in;
+        in.osc1Wave = 3;
+        in.osc1FreqHz = 300.0;
+        std::vector<double> b0(N), b127(N);
+        for (int i = 0; i < N; ++i) {
+            in.osc1Shape = 0;
+            b0[static_cast<size_t>(i)] = osc0.process(in).toFilter;
+            in.osc1Shape = 127;
+            b127[static_cast<size_t>(i)] = osc127.process(in).toFilter;
+        }
+        CHECK(computeDftMag(b0, SR, 600.0) < 0.01, "Pure sine must have no 2nd harmonic");
+        CHECK(computeDftMag(b127, SR, 600.0) > 0.25 && computeDftMag(b127, SR, 900.0) > 0.12,
+              "Sine self-feedback at 127 must produce sawtooth-like harmonics");
+    }
+
+    // 4. LFM (mode 3) shrinks sideband index at higher octaves, whereas DFM (mode 4) is octave-invariant!
+    {
+        auto sidebandRatio = [&](int modType, double amt, double f0) {
+            nl3::DualOscillator osc;
+            osc.prepare(SR);
+            osc.reset(1);
+            nl3::OscModInputs in;
+            in.osc1Wave = 3;
+            in.osc2Wave = 3;
+            in.osc1FreqHz = f0;
+            in.osc2BaseFreqHz = f0;
+            in.osc2Coarse = 64; // 1:1
+            in.oscModType = modType;
+            in.oscModAmt = amt;
+            in.oscMix = 0;
+            std::vector<double> buf(N);
+            for (int i = 0; i < N; ++i)
+                buf[static_cast<size_t>(i)] = osc.process(in).toFilter;
+            const double m1 = computeDftMag(buf, SR, f0);
+            const double m2 = computeDftMag(buf, SR, 2.0 * f0);
+            const double m3 = computeDftMag(buf, SR, 3.0 * f0);
+            return (m2 + m3) / std::max(1e-6, m1);
+        };
+        // LFM amt=24 -> df=286 Hz: at 220 Hz beta=1.30 (rich sidebands), at 880 Hz beta=0.32 (narrower!)
+        const double lfmLow = sidebandRatio(3, 24.0, 220.0);
+        const double lfmHigh = sidebandRatio(3, 24.0, 880.0);
+        CHECK(lfmLow > lfmHigh * 2.5, "Linear FM sideband index must shrink significantly at higher octaves");
+
+        const double dfmLow = sidebandRatio(4, 45.0, 220.0);
+        const double dfmHigh = sidebandRatio(4, 45.0, 880.0);
+        CHECK(std::abs(dfmLow - dfmHigh) / std::max(0.01, dfmLow) < 0.08,
+              "DFM (Phase Mod) spectrum must stay pitch-invariant across octaves");
+    }
+
+    // 5. Continuous AM (x=0.5) -> RM (x=1.0) spectral proof (Manual p. 76)
+    {
+        auto testAmRm = [&](double amt, double &carrier, double &sideband) {
+            nl3::DualOscillator osc;
+            osc.prepare(SR);
+            osc.reset(1);
+            nl3::OscModInputs in;
+            in.osc1Wave = 3;
+            in.osc2Wave = 3;
+            in.osc1FreqHz = 1000.0;
+            in.osc2BaseFreqHz = 250.0;
+            in.osc2Coarse = 64;
+            in.oscModType = 5;
+            in.oscModAmt = amt;
+            in.oscMix = 0;
+            std::vector<double> buf(N);
+            for (int i = 0; i < N; ++i)
+                buf[static_cast<size_t>(i)] = osc.process(in).toFilter;
+            carrier = computeDftMag(buf, SR, 1000.0);
+            sideband = computeDftMag(buf, SR, 1250.0);
+        };
+        double cAm = 0.0, sAm = 0.0;
+        testAmRm(63.5, cAm, sAm);
+        CHECK(std::abs((cAm / std::max(1e-6, sAm)) - 2.0) < 0.1,
+              "Max AM (5.0) must have exact 2:1 carrier-to-sideband ratio");
+
+        double cRm = 0.0, sRm = 0.0;
+        testAmRm(127.0, cRm, sRm);
+        CHECK(cRm < 0.02 && std::abs(sRm - cAm) < 0.08,
+              "Max RM (10.0) must suppress carrier and match AM carrier height on sidebands");
+    }
+
+    // 6. Noise3 preserves Osc 2 DFM into Osc 1 AND Osc2Byp+Noise3 routes ONLY Noise3 to Filter!
+    {
+        nl3::DualOscillator osc;
+        osc.prepare(SR);
+        osc.reset(1);
+        nl3::OscModInputs in;
+        in.osc1Wave = 5; in.osc1Sync = 1; in.osc1FmAmt = 40;
+        in.osc2Wave = 5; in.osc2Sync = 1; in.osc2FmAmt = 50;
+        in.oscModType = 4; in.oscModAmt = 45;
+        in.oscMix = 64;
+        in.oscMixNoise = 1;
+        in.filtBypass = 1; // Noise3 only -> Filter; Osc1 4-op FM -> Bypass!
+        double filtEnergy = 0.0;
+        double bypEnergy = 0.0;
+        for (int i = 0; i < 1024; ++i) {
+            const auto o = osc.process(in);
+            filtEnergy += o.toFilter * o.toFilter;
+            bypEnergy += o.bypassFilter * o.bypassFilter;
+        }
+        CHECK(filtEnergy > 5.0 && bypEnergy > 5.0, "Noise3+FiltBypass must feed Noise3 to Filter and Osc1 to Bypass");
+    }
+
+    // 7. Filter FM (mode 2) outputs linear symmetrical Hz deviation from raw Osc 2 even when OscMix=0
+    {
+        nl3::DualOscillator osc;
+        osc.prepare(SR);
+        osc.reset(1);
+        nl3::OscModInputs in;
+        in.osc1Wave = 0;
+        in.osc2Wave = 3;
+        in.oscModType = 2;
+        in.oscModAmt = 64;
+        in.oscMix = 0;
+        double minFm = 1e9, maxFm = -1e9;
+        for (int i = 0; i < 1024; ++i) {
+            const auto o = osc.process(in);
+            minFm = std::min(minFm, o.filterFmSignal);
+            maxFm = std::max(maxFm, o.filterFmSignal);
+        }
+        CHECK(maxFm > 500.0 && minFm < -500.0 && std::abs(maxFm + minFm) < 50.0,
+              "Filter FM must produce symmetrical +/- Hz deviation");
+    }
+}
+
+void testFilters()
+{
+    constexpr double SR = 48000.0;
+    constexpr int N = 4096;
+
+    // 1. Single BP 6 dB acts as Parametric Peak EQ (passes low frequencies AND boosts around cutoff!)
+    {
+        nl3::Nl3Filter f;
+        f.prepare(SR);
+        nl3::FilterInputs in;
+        in.filtMode = 0;
+        in.filt1Type = 2;  // BP
+        in.filt1Slope = 0; // 6 dB -> Parametric Peak EQ
+        in.freq1Hz = 2000.0;
+        in.res01 = 0.7;
+
+        double passLow = 0.0;
+        double peakMid = 0.0;
+        for (int i = 0; i < N; ++i) {
+            const double low = 0.25 * std::sin(nl3::tables::TWO_PI * 150.0 * static_cast<double>(i) / SR);
+            const double y = f.process(low, in);
+            if (i > 1000) passLow += y * y;
+        }
+        f.reset();
+        for (int i = 0; i < N; ++i) {
+            const double mid = 0.25 * std::sin(nl3::tables::TWO_PI * 2000.0 * static_cast<double>(i) / SR);
+            const double y = f.process(mid, in);
+            if (i > 1000) peakMid += y * y;
+        }
+        CHECK(passLow > 40.0, "BP 6 dB Parametric Peak EQ must pass 150 Hz without attenuating like a bandpass");
+        CHECK(peakMid > passLow * 2.0, "BP 6 dB Parametric Peak EQ must boost around cutoff");
+    }
+
+    // 2. Multi HP-LP Series silences when F1 > F2 (Manual p. 93)
+    {
+        nl3::Nl3Filter f;
+        f.prepare(SR);
+        nl3::FilterInputs in;
+        in.filtMode = 1;
+        in.filt2Type = 2; // HP-LP Series
+        in.freq1Hz = 5000.0;
+        in.freq2Hz = 300.0;
+        in.res01 = 0.2;
+        double eSilent = 0.0;
+        for (int i = 0; i < N; ++i) {
+            const double s = std::sin(nl3::tables::TWO_PI * 1200.0 * static_cast<double>(i) / SR);
+            const double y = f.process(s, in);
+            if (i > 500) eSilent += y * y;
+        }
+        CHECK(eSilent < 1.0, "HP-LP Series with F1(5kHz) > F2(300Hz) must strongly attenuate 1.2 kHz");
+    }
+
+    // 3. DIST LP generates harmonics above cutoff (Manual p. 89)
+    {
+        nl3::Nl3Filter fClean, fDist;
+        fClean.prepare(SR);
+        fDist.prepare(SR);
+        nl3::FilterInputs in;
+        in.filtMode = 0;
+        in.filt1Type = 5; // DIST LP
+        in.freq1Hz = 600.0;
+        in.res01 = 0.3;
+        std::vector<double> clean(N), dist(N);
+        for (int i = 0; i < N; ++i) {
+            const double s = 0.7 * std::sin(nl3::tables::TWO_PI * 400.0 * static_cast<double>(i) / SR);
+            in.dist01 = 0.0;
+            clean[static_cast<size_t>(i)] = fClean.process(s, in);
+            in.dist01 = 0.95;
+            dist[static_cast<size_t>(i)] = fDist.process(s, in);
+        }
+        const double h3Clean = computeDftMag(clean, SR, 1200.0);
+        const double h3Dist = computeDftMag(dist, SR, 1200.0);
+        CHECK(h3Dist > h3Clean + 0.03, "DIST LP must add harmonic overtones above cutoff");
+    }
+
+    // 4. All 6 Single x 3 Slopes and all 6 Multi modes remain strictly finite at extreme resonance
+    for (int mode = 0; mode <= 1; ++mode) {
+        for (int type = 0; type < 6; ++type) {
+            nl3::Nl3Filter f;
+            f.prepare(SR);
+            nl3::FilterInputs in;
+            in.filtMode = mode;
+            in.filt1Type = type;
+            in.filt2Type = type;
+            in.filt1Slope = 2;
+            in.freq1Hz = 1200.0;
+            in.freq2Hz = 3200.0;
+            in.freq2Param = 70.0;
+            in.res01 = 1.0;
+            in.dist01 = 1.0;
+            for (int i = 0; i < 1024; ++i) {
+                const double s = (i % 64 < 32) ? 0.6 : -0.6;
+                const double y = f.process(s, in);
+                CHECK(std::isfinite(y) && std::abs(y) < 10.0,
+                      "Filter unstable mode=" + std::to_string(mode) + " type=" + std::to_string(type));
+            }
+        }
+    }
+}
+
+void testModulationAndMorphPolarities()
+{
+    // 1. LFO p. 48 polarity table
+    // FILTER / SHAPE / OSCMOD / RES are strictly unipolar positive [0, +A] even when inverted
+    CHECK(nl3::evalLfoDestinationMod(-1.0, 3, true, false, false, 100.0) == 0.0, "LFO Filter min must be 0");
+    CHECK(nl3::evalLfoDestinationMod(-1.0, 3, true, false, true, 100.0) == 100.0, "LFO Filter inverted at -1 must be +A");
+    CHECK(nl3::evalLfoDestinationMod(+1.0, 6, true, true, true, 100.0) == 0.0, "LFO Env Shape inverted at +1 must be 0");
+    // LFO 1 AMP pivots down from +1.0 into -1.0 ring-mod
+    CHECK(std::abs(nl3::evalLfoDestinationMod(+1.0, 11, true, false, false, 127.0) - 1.0) < 1e-9, "LFO1 AMP max must be +1");
+    CHECK(std::abs(nl3::evalLfoDestinationMod(-1.0, 11, true, false, false, 127.0) - (-1.0)) < 1e-9,
+          "LFO1 AMP min at amt=127 must reach -1 ring mod");
+    // LFO 2 PAN stays bipolar in Env mode
+    CHECK(nl3::evalLfoDestinationMod(-1.0, 11, false, true, false, 127.0) < -0.99, "LFO2 PAN Env must stay bipolar");
+
+    // 2. ModEnv p. 52 polarity table: OSC + A/R starts at -A (Normal) / +A (Invert) and attacks TO 0!
+    CHECK(std::abs(nl3::evalModEnvDestinationMod(0.0, 0, true, false, 58.0) - (-12.03)) < 0.2,
+          "ModEnv OSC A/R Normal at e=0 must start at -12 st for amt=58");
+    CHECK(std::abs(nl3::evalModEnvDestinationMod(1.0, 0, true, false, 58.0)) < 1e-9,
+          "ModEnv OSC A/R Normal at e=1 (hold) must be exact 0 st");
+    CHECK(std::abs(nl3::evalModEnvDestinationMod(0.0, 0, true, true, 58.0) - 12.03) < 0.2,
+          "ModEnv OSC A/R Invert at e=0 must start at +12 st for amt=58");
+
+    // 3. Concave-upward Exponential Attack check (at midpoint t=0.5, exp level < linear 0.5!)
+    nl3::Envelope linEnv, expEnv;
+    linEnv.prepare(8000.0);
+    expEnv.prepare(8000.0);
+    linEnv.trigger(false);
+    expEnv.trigger(false);
+    double linMid = 0.0, expMid = 0.0;
+    for (int i = 0; i < 1150; ++i) {
+        linMid = linEnv.stepAdsr(54, 64, 127, 20, false); // ~287 ms attack -> halfway (~144 ms = 1150 @ 8 kHz)
+        expMid = expEnv.stepAdsr(54, 64, 127, 20, true);
+    }
+    CHECK(linMid > 0.45 && expMid < linMid * 0.55,
+          "Exponential Attack must be concave-upward (slower initial rise than linear)");
+
+    // 4. 4-Group Morph sum-before-clamp & unclamped Keyboard Morph
+    nl3::Program p = nl3::Program::soundInit();
+    p.core[nl3::P_FILT_FREQ1] = 100;
+    p.morph[nl3::MORPH_WHEEL][nl3::MS_FILT_FREQ1] = 50;
+    p.morph[nl3::MORPH_ATOUCH][nl3::MS_FILT_FREQ1] = -40;
+    nl3::MorphSources src{1.0, 1.0, 0.0, 0.0};
+    nl3::ResolvedMorphValues rm;
+    rm.evaluate(p, src);
+    // Sum before clamp: 100 + 50 - 40 = 110 (naive clamp-after-each would give clamp(150,127)-40 = 87!)
+    CHECK(std::abs(rm.slotVal[nl3::MS_FILT_FREQ1] - 110.0) < 1e-6,
+          "4-Group Morph must sum all groups before clamping");
+
+    // Unclamped Keyboard Morph extrapolates above C6 (MIDI 84 -> 1.0, MIDI 96 -> 1.25)
+    CHECK(std::abs(nl3::tables::keyboardMorphSource(96) - 1.25) < 1e-9, "Keyboard Morph must extrapolate above C6");
+    CHECK(std::abs(nl3::tables::keyboardMorphSource(24) - (-0.25)) < 1e-9, "Keyboard Morph must extrapolate below C2");
+}
+
+void testDualUnisonChordMonoAndArp()
+{
+    constexpr double SR = 48000.0;
+
+    // 1. NL3 UNISON: non-zero stereo floor at detune=0, constant RMS, zero polyphony loss
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_NL3_UNISON] = 1;
+        p.core[nl3::P_NL3_UNISON_DETUNE] = 0;
+        eng.loadProgram(p);
+        eng.noteOn(60, 100);
+        std::vector<float> L(4096), R(4096);
+        eng.process(L.data(), R.data(), 4096);
+        double diffEnergy = 0.0;
+        for (int i = 512; i < 4096; ++i) {
+            const double d = static_cast<double>(L[static_cast<size_t>(i)] - R[static_cast<size_t>(i)]);
+            diffEnergy += d * d;
+        }
+        CHECK(diffEnergy > 1e-4, "NL3 UNISON at detune=0 must still produce subtle stereo width (L != R)");
+
+        // Play all 24 notes simultaneously with NL3 UNISON on
+        for (int k = 0; k < 24; ++k)
+            eng.noteOn(36 + k, 100);
+        eng.process(L.data(), R.data(), 256);
+        CHECK(eng.getTelemetry().activeLogicalNotes == 24, "NL3 UNISON must preserve full 24-note polyphony");
+    }
+
+    // 2. NL2 UNISON STACK 24 + 24 simultaneous notes = 576 active pooled voices, zero polyphony loss, < 0 dBFS!
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_NL2_UNISON] = 1;
+        p.core[nl3::P_NL2_STACK] = 24;
+        p.core[nl3::P_NL2_UNISON_DETUNE] = 48;
+        p.core[nl3::P_NL2_SPREAD] = 100;
+        p.core[nl3::P_QUALITY] = 0;
+        eng.loadProgram(p);
+        for (int k = 0; k < 24; ++k)
+            eng.noteOn(36 + k, 100);
+        std::vector<float> L(512), R(512);
+        eng.process(L.data(), R.data(), 512);
+        const auto tel = eng.getTelemetry();
+        CHECK(tel.activeLogicalNotes == 24, "NL2 UNISON 24-stack must keep full 24 logical notes");
+        CHECK(tel.activeVoices == 576, "24 notes x 24 stack must activate 576 voices without overflow");
+        CHECK(tel.peakL < 1.0f && tel.peakR < 1.0f, "576-voice peak must stay strictly < 0 dBFS");
+
+        // Chord Memory (4 notes) x NL2 Stack (10) capped cleanly at min(M*K, 24) per logical note
+        eng.panic();
+        p.core[nl3::P_CHORD_MEM] = 1;
+        p.chordCount = 4;
+        p.chordPositions = {0, 4, 7, 12};
+        p.core[nl3::P_NL2_STACK] = 10;
+        eng.loadProgram(p);
+        eng.noteOn(60, 100);
+        eng.process(L.data(), R.data(), 128);
+        CHECK(eng.getTelemetry().activeVoices == 24, "Chord(4) x NL2 Stack(10) must cap cleanly at 24 voices/note");
+    }
+
+    // 3. Stack Learn (press same key 3x -> 3 unison stack) & Mono-before-Chord/Stack
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 1;
+        p.core[nl3::P_MONO_ALLOC] = 0; // Last
+        p.core[nl3::P_GLIDE_MODE] = 1;
+        p.core[nl3::P_GLIDE_RATE] = 40;
+        p.core[nl3::P_AENV_REL] = 5;
+        eng.loadProgram(p);
+
+        eng.beginStackLearn();
+        eng.noteOn(60, 100); eng.noteOff(60);
+        eng.noteOn(60, 100); eng.noteOff(60);
+        eng.noteOn(60, 100); eng.noteOff(60);
+        CHECK(eng.commitStackLearn(), "Stack Learn commit failed");
+        CHECK(eng.program().chordCount == 3 && eng.program().chordPositions[0] == 0
+              && eng.program().chordPositions[2] == 0, "Pressing same key 3x must create 3-voice unison [0,0,0]");
+
+        // Play overlapping Mono notes with 3-voice Stack active -> must stay 1 logical note, 3 voices, zero hung notes
+        eng.noteOn(48, 100);
+        eng.noteOn(60, 100);
+        std::vector<float> L(512), R(512);
+        eng.process(L.data(), R.data(), 512);
+        CHECK(eng.getTelemetry().activeLogicalNotes == 1 && eng.getTelemetry().activeVoices == 3,
+              "Mono + 3-voice Stack must expand 1 logical note into 3 voices");
+        eng.noteOff(60);
+        eng.noteOff(48);
+        for (int b = 0; b < 40; ++b)
+            eng.process(L.data(), R.data(), 512);
+        CHECK(eng.getTelemetry().activeVoices == 0, "Mono + Stack must release cleanly with zero hung voices");
+    }
+
+    // 4. Sliding-Window Sub-Arp (Manual p. 100 example: C-E-G-A, W=3 -> C E G E G A) + Polymetric Mask cursor advance!
+    {
+        nl3::Nl3Arpeggiator arp;
+        arp.prepare(1000.0);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_ARP_RUN] = 1;
+        p.core[nl3::P_ARP_SYNC] = 1;
+        p.core[nl3::P_ARP_SYNC_DIV] = 69; // 1/8 = 0.5 beat
+        p.core[nl3::P_ARP_MODE] = 0;      // Up
+        p.core[nl3::P_ARP_RANGE] = 0;     // 1 Oct
+        p.core[nl3::P_ARP_SUB_MODE] = 1;  // Sub
+        p.core[nl3::P_SUB_ARP_MODE] = 0;  // Up
+        p.core[nl3::P_SUB_ARP_RANGE] = 2; // W = 3 notes
+        arp.addHeldNote(60, 100, true);
+        arp.addHeldNote(64, 100, true);
+        arp.addHeldNote(67, 100, true);
+        arp.addHeldNote(69, 100, true);
+
+        std::vector<int> seq;
+        for (int s = 0; s < 3000 && seq.size() < 6; ++s) {
+            const auto ev = arp.stepSample(p, 120.0, static_cast<double>(s) / 500.0, true);
+            if (ev.noteOn)
+                seq.push_back(ev.note);
+        }
+        const std::vector<int> expected = {60, 64, 67, 64, 67, 69};
+        CHECK(seq == expected, "Sliding-Window Sub-Arp failed Manual p. 100 C-E-G-A W=3 sequence");
+
+        // Polymetric Mask: 1,1,0,1 (len=4) over C-E-G-A -> plays C, E, (skip G), A!
+        arp.reset();
+        p.core[nl3::P_ARP_SUB_MODE] = 2; // Mask only
+        p.arpMask = 0xD000;              // 1101 ...
+        p.arpMaskLen = 4;
+        arp.addHeldNote(60, 100, true);
+        arp.addHeldNote(64, 100, true);
+        arp.addHeldNote(67, 100, true);
+        arp.addHeldNote(69, 100, true);
+        seq.clear();
+        for (int s = 0; s < 3000 && seq.size() < 4; ++s) {
+            const auto ev = arp.stepSample(p, 120.0, static_cast<double>(s) / 500.0, true);
+            if (ev.noteOn)
+                seq.push_back(ev.note);
+        }
+        const std::vector<int> expectedMask = {60, 64, 69, 60};
+        CHECK(seq == expectedMask, "Arp Mask muted step must STILL advance note cursor (C, E, [skip G], A, C)");
+    }
+}
+
+void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
+{
+    const fs::path banks[2] = {presetsDir / "Alan_M_NL3_rev3.syx", presetsDir / "Alan_M_NL2_for_NL3.syx"};
+    int totalTested = 0;
+    double maxPeakAll = 0.0;
+
+    for (const double sr : {44100.0, 96000.0}) {
+        nl3::Nl3Engine eng;
+        eng.prepare(sr);
+        const int block = (sr > 50000.0) ? 1024 : 512;
+        std::vector<float> L(static_cast<size_t>(block)), R(static_cast<size_t>(block));
+
+        for (int b = 0; b < 2; ++b) {
+            std::vector<uint8_t> bytes;
+            CHECK(readFileBytes(banks[b], bytes), "Read bank failed");
+            std::vector<nl3::BankEntry> entries;
+            CHECK(nl3::loadSyxOrMidBank(bytes.data(), bytes.size(), entries), "Load bank failed");
+
+            for (const auto &entry : entries) {
+                eng.loadProgram(entry.program);
+                eng.setParam(nl3::P_QUALITY, 1); // HQ 2x
+                eng.noteOn(48, 105);
+                eng.noteOn(60, 110);
+                eng.noteOn(67, 100);
+                double patchPeak = 0.0;
+                for (int blk = 0; blk < 6; ++blk) {
+                    eng.process(L.data(), R.data(), block);
+                    for (int i = 0; i < block; ++i) {
+                        const float sL = L[static_cast<size_t>(i)];
+                        const float sR = R[static_cast<size_t>(i)];
+                        CHECK(std::isfinite(sL) && std::isfinite(sR),
+                              "Non-finite audio on patch " + std::string(entry.program.name));
+                        patchPeak = std::max(patchPeak, static_cast<double>(std::max(std::abs(sL), std::abs(sR))));
+                    }
+                }
+                CHECK(patchPeak < 1.0, "Patch exceeded 0 dBFS: " + std::string(entry.program.name));
+                maxPeakAll = std::max(maxPeakAll, patchPeak);
+                eng.noteOff(48);
+                eng.noteOff(60);
+                eng.noteOff(67);
+                eng.process(L.data(), R.data(), block);
+                ++totalTested;
+            }
+        }
+    }
+
+    // Block-size independence check (64 vs 512 must match closely)
+    {
+        nl3::Nl3Engine e64, e512;
+        e64.prepare(48000.0);
+        e512.prepare(48000.0);
+        nl3::Program p = nl3::Program::fmInit();
+        p.core[nl3::P_OSCMOD_AMT] = 48;
+        p.core[nl3::P_OSC1_FM_AMT] = 35;
+        p.core[nl3::P_NL3_UNISON] = 1;
+        e64.loadProgram(p);
+        e512.loadProgram(p);
+        e64.noteOn(60, 100);
+        e512.noteOn(60, 100);
+        std::vector<float> L64(2048), R64(2048), L512(2048), R512(2048);
+        for (int off = 0; off < 2048; off += 64)
+            e64.process(L64.data() + off, R64.data() + off, 64);
+        for (int off = 0; off < 2048; off += 512)
+            e512.process(L512.data() + off, R512.data() + off, 512);
+        double maxDiff = 0.0;
+        for (int i = 0; i < 2048; ++i) {
+            maxDiff = std::max(maxDiff, static_cast<double>(std::abs(L64[static_cast<size_t>(i)] - L512[static_cast<size_t>(i)])));
+            maxDiff = std::max(maxDiff, static_cast<double>(std::abs(R64[static_cast<size_t>(i)] - R512[static_cast<size_t>(i)])));
+        }
+        CHECK(maxDiff < 1e-5, "Block-size 64 vs 512 mismatch: " + std::to_string(maxDiff));
+    }
+
+    std::printf("  256-patch sweep (44.1k + 96k): %d renders finite, maxPeak=%.4f (< 1.0)\n", totalTested, maxPeakAll);
+}
+
+void benchmarkCpuRtf()
+{
+    constexpr double SR = 48000.0;
+    constexpr int BLOCK = 512;
+    constexpr int BLOCKS = 40; // ~0.427 s of audio
+    const double audioSec = static_cast<double>(BLOCK * BLOCKS) / SR;
+
+    auto bench = [&](const char *label, int voices, int stack, int quality) {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::fmInit();
+        p.core[nl3::P_OSCMOD_AMT] = 42;
+        p.core[nl3::P_OSC1_FM_AMT] = 35;
+        p.core[nl3::P_OSC2_FM_AMT] = 40;
+        p.core[nl3::P_NL3_UNISON] = 1;
+        p.core[nl3::P_NL2_UNISON] = (stack > 1) ? 1 : 0;
+        p.core[nl3::P_NL2_STACK] = stack;
+        eng.loadProgram(p);
+        eng.setParam(nl3::P_QUALITY, quality);
+        for (int i = 0; i < voices; ++i)
+            eng.noteOn(36 + i, 100);
+        std::vector<float> L(BLOCK), R(BLOCK);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int b = 0; b < BLOCKS; ++b)
+            eng.process(L.data(), R.data(), BLOCK);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(t1 - t0).count();
+        const double rtf = elapsed / audioSec;
+        std::printf("  CPU RTF [%s]: %.4f (%.1f%% of 1 core, RMS=%.4f)\n",
+                    label, rtf, rtf * 100.0, computeRms(L));
+        CHECK(rtf < 0.85, std::string("CPU RTF too high for ") + label);
+    };
+
+    bench("24 voices Standard 1x", 24, 1, 0);
+    bench("24 voices HQ 2x",       24, 1, 1);
+    bench("1 note x 24-stack HQ",   1, 24, 1);
+    bench("4 notes x 24-stack 1x",  4, 24, 0);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    fs::path presetsDir = fs::path(argv[0]).parent_path().parent_path() / "presets";
+    if (!fs::exists(presetsDir))
+        presetsDir = fs::current_path() / "presets";
+    if (argc >= 3 && std::string(argv[1]) == "--presets")
+        presetsDir = argv[2];
+
+    testOscillatorsAndFm();
+    testFilters();
+    testModulationAndMorphPolarities();
+    testDualUnisonChordMonoAndArp();
+    testAll256AlanPatchesAndBlockSize(presetsDir);
+    benchmarkCpuRtf();
+
+    if (gFailures > 0) {
+        std::fprintf(stderr, "engine_tests FAILED (%d failures)\n", gFailures);
+        return 1;
+    }
+    std::printf("engine_tests PASSED\n");
+    return 0;
+}

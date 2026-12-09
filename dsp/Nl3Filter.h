@@ -1,0 +1,327 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
+// Nord Lead 3 Single (6 modes) and Multi (6 modes) ZDF filter section, including BP 6 dB Peak EQ, Classic, Dist LP, Multi Peak/Notch.
+#pragma once
+#include "Nl3Tables.h"
+#include <algorithm>
+#include <cmath>
+
+namespace nl3
+{
+
+struct FilterInputs
+{
+    int filtMode = 0;      // 0=Single, 1=Multi
+    int filt1Type = 0;     // 0=LP, 1=HP, 2=BP, 3=BR, 4=Classic, 5=Dist LP
+    int filt1Slope = 2;    // 0=6dB, 1=12dB, 2=24dB
+    int filt2Type = 0;     // 0=LP-BP Par, 1=LP-HP Par, 2=HP-LP Ser, 3=BP-BP Par, 4=Multi Peak, 5=Multi Notch
+    double freq1Hz = 20000.0;
+    double freq2Hz = 6000.0;
+    double freq2Param = 100.0; // Raw 0..127 for Multi Peak/Notch spread
+    double res01 = 0.0;        // 0..1
+    double dist01 = 0.0;       // 0..1 (DIST LP overdrive)
+    bool muteFilter = false;
+};
+
+class Nl3Filter
+{
+public:
+    void prepare(double sampleRate) noexcept
+    {
+        sr_ = std::max(8000.0, sampleRate);
+        invSr_ = 1.0 / sr_;
+        maxFreq_ = std::min(20000.0, sr_ * 0.45);
+    }
+
+    void reset() noexcept
+    {
+        svf1_.reset();
+        svf2_.reset();
+        onePoleState_ = 0.0;
+        for (double &s : ladder_)
+            s = 0.0;
+        for (auto &ap : ap_)
+            ap.reset();
+        multiFbState_ = 0.0;
+    }
+
+    double process(double x, const FilterInputs &in) noexcept
+    {
+        if (in.muteFilter)
+            return x;
+
+        const double f1 = std::clamp(in.freq1Hz, 12.0, maxFreq_);
+        const double f2 = std::clamp(in.freq2Hz, 12.0, maxFreq_);
+        const double r = std::clamp(in.res01, 0.0, 1.0);
+
+        if (in.filtMode == 0)
+            return processSingle(x, f1, r, in.filt1Type, in.filt1Slope, std::clamp(in.dist01, 0.0, 1.0));
+        return processMulti(x, f1, f2, in.freq2Param, r, in.filt2Type);
+    }
+
+private:
+    struct ZdfSvf
+    {
+        double ic1 = 0.0;
+        double ic2 = 0.0;
+
+        void reset() noexcept
+        {
+            ic1 = 0.0;
+            ic2 = 0.0;
+        }
+
+        struct Out { double lp, bp, hp, notch; };
+
+        Out step(double x, double g, double k) noexcept
+        {
+            const double a1 = 1.0 / (1.0 + g * (g + k));
+            const double a2 = g * a1;
+            const double a3 = g * a2;
+            const double v3 = x - ic2;
+            const double v1 = a1 * ic1 + a2 * v3;
+            const double v2 = ic2 + a2 * ic1 + a3 * v3;
+            ic1 = 2.0 * v1 - ic1;
+            ic2 = 2.0 * v2 - ic2;
+            const double hp = x - k * v1 - v2;
+            return {v2, v1, hp, hp + v2};
+        }
+
+        // Nonlinear 12 dB LP with in-loop overdrive for DIST LP (Manual p. 89)
+        double stepDistLp(double x, double g, double k, double dist01) noexcept
+        {
+            const double drive = 1.0 + 9.0 * dist01 * dist01;
+            const double drivenIn = (dist01 > 0.001) ? (std::tanh(x * drive) / std::tanh(drive)) : x;
+            const double a1 = 1.0 / (1.0 + g * (g + k));
+            const double a2 = g * a1;
+            const double a3 = g * a2;
+            const double v3 = drivenIn - ic2;
+            const double v1 = a1 * ic1 + a2 * v3;
+            const double v2 = ic2 + a2 * ic1 + a3 * v3;
+            // In-loop nonlinearity produces overtones above cutoff as shown on Manual p. 89
+            const double satDrive = 1.0 + 4.5 * dist01;
+            const double invSat = 1.0 / satDrive;
+            ic1 = std::tanh((2.0 * v1 - ic1) * satDrive) * invSat;
+            ic2 = std::tanh((2.0 * v2 - ic2) * satDrive) * invSat;
+            const double postBoost = 1.0 + 0.55 * dist01;
+            return std::tanh(v2 * postBoost * (1.0 + 1.5 * dist01)) / std::tanh(1.0 + 1.5 * dist01);
+        }
+    };
+
+    // 2nd-order 180-degree phase-shift allpass section for Multi Peak / Multi Notch (Manual pp. 95-96)
+    struct Allpass2
+    {
+        double z1 = 0.0;
+        double z2 = 0.0;
+
+        void reset() noexcept
+        {
+            z1 = 0.0;
+            z2 = 0.0;
+        }
+
+        double step(double x, double w0, double q) noexcept
+        {
+            const double sn = std::sin(w0);
+            const double cs = std::cos(w0);
+            const double alpha = sn / (2.0 * q);
+            const double invA0 = 1.0 / (1.0 + alpha);
+            const double b0 = (1.0 - alpha) * invA0;
+            const double b1 = (-2.0 * cs) * invA0;
+            const double y = b0 * x + z1;
+            z1 = b1 * x - b1 * y + z2;
+            z2 = x - b0 * y;
+            return y;
+        }
+    };
+
+    static inline double svfDamping(double r) noexcept
+    {
+        // Q=0.5 (k=2.0) at r=0 down to sharp ringing near self-oscillation at r=1
+        // estimate: concave mapping for smooth hardware-like resonance sweep
+        return 2.0 - 1.93 * std::pow(r, 0.72);
+    }
+
+    double stepLadder4(double x, double g, double r, bool classicMode) noexcept
+    {
+        // ZDF 4-pole transistor ladder (uncompensated 1/(1+k) passband drop matching Manual p. 86)
+        // estimate: k ceiling 3.88 (24dB LP) / 3.92 (Classic) for crisp ringing without runaway DC
+        const double kMax = classicMode ? 3.92 : 3.88;
+        const double k = kMax * std::pow(r, 0.85);
+        const double g1 = classicMode ? std::min(0.92, g * 1.18) : g;
+        const double g2 = g;
+        const double g3 = g;
+        const double g4 = classicMode ? std::min(0.92, g * 0.86) : g;
+
+        const double G1 = g1 / (1.0 + g1);
+        const double G2 = g2 / (1.0 + g2);
+        const double G3 = g3 / (1.0 + g3);
+        const double G4 = g4 / (1.0 + g4);
+
+        const double G = G1 * G2 * G3 * G4;
+        const double S = G2 * G3 * G4 * (ladder_[0] / (1.0 + g1))
+                       + G3 * G4 * (ladder_[1] / (1.0 + g2))
+                       + G4 * (ladder_[2] / (1.0 + g3))
+                       + (ladder_[3] / (1.0 + g4));
+
+        const double u = (x - k * S) / (1.0 + k * G);
+        const double satIn = classicMode ? std::tanh(u * 1.25) * 0.8 : std::tanh(u * 0.85) * 1.176;
+
+        auto stage = [](double input, double gVal, double &state, bool sat) noexcept -> double {
+            const double v = (input - state) * (gVal / (1.0 + gVal));
+            const double y = v + state;
+            state = y + v;
+            if (sat) {
+                const double sy = std::tanh(y * 1.1) * 0.909;
+                state = std::clamp(state, -2.5, 2.5);
+                return sy;
+            }
+            return y;
+        };
+
+        const double y1 = stage(satIn, g1, ladder_[0], classicMode);
+        const double y2 = stage(y1, g2, ladder_[1], classicMode);
+        const double y3 = stage(y2, g3, ladder_[2], classicMode);
+        const double y4 = stage(y3, g4, ladder_[3], classicMode);
+        return classicMode ? (0.14 * y2 + 0.86 * y4) : y4;
+    }
+
+    double processSingle(double x, double f1, double r, int type, int slope, double dist01) noexcept
+    {
+        const double g = std::tan(tables::PI * f1 * invSr_);
+
+        // 4: CLASSIC (fixed non-linear 12-24 dB Minimoog-inspired ladder)
+        if (type == 4)
+            return stepLadder4(x, g, r, true);
+
+        // 5: DIST LP (fixed 12 dB LP with in-loop overdrive)
+        if (type == 5)
+            return svf1_.stepDistLp(x, g, svfDamping(r), dist01);
+
+        // 3: BR (fixed 12+12 dB Notch)
+        if (type == 3) {
+            const double k = 2.0 - 1.85 * std::pow(r, 0.75);
+            return svf1_.step(x, g, k).notch;
+        }
+
+        // 2: BP (6 dB = Parametric Peak EQ!, 12 dB = 2-pole BP, 24 dB = 4-pole BP)
+        if (type == 2) {
+            const double k = svfDamping(r);
+            if (slope == 0) {
+                // Documented Manual pp. 87-88: 6 dB BP is a parametric peaking EQ (passes full spectrum + peak boost)
+                const double bp = svf1_.step(x, g, 1.8 - 1.45 * r).bp;
+                const double boost = 2.6 * r;
+                return std::tanh(x + boost * bp);
+            }
+            if (slope == 1) {
+                const double norm = 0.65 + 0.35 * k;
+                return svf1_.step(x, g, k).bp * norm;
+            }
+            const double k2 = 2.0 - 1.75 * std::pow(r, 0.75);
+            const double s1 = svf1_.step(x, g, k2).bp;
+            return svf2_.step(s1, g, k2).bp * (0.85 + 0.4 * k2);
+        }
+
+        // 0: LP (6 / 12 / 24 dB)
+        if (type == 0) {
+            if (slope == 0) {
+                const double v = (x - onePoleState_) * (g / (1.0 + g));
+                const double lp1 = v + onePoleState_;
+                onePoleState_ = lp1 + v;
+                // Subtle resonant presence when res > 0 (verified via 6dB Velocity patch res=62)
+                const double bp = svf1_.step(x, g, svfDamping(r)).bp;
+                return lp1 + 0.35 * r * bp;
+            }
+            if (slope == 1)
+                return svf1_.step(x, g, svfDamping(r)).lp;
+            return stepLadder4(x, g, r, false);
+        }
+
+        // 1: HP (6 / 12 / 24 dB)
+        if (slope == 0) {
+            const double v = (x - onePoleState_) * (g / (1.0 + g));
+            const double lp1 = v + onePoleState_;
+            onePoleState_ = lp1 + v;
+            const double bp = svf1_.step(x, g, svfDamping(r)).bp;
+            return (x - lp1) + 0.35 * r * bp;
+        }
+        if (slope == 1)
+            return svf1_.step(x, g, svfDamping(r)).hp;
+        const double k2 = 2.0 - 1.78 * std::pow(r, 0.75);
+        const double hp1 = svf1_.step(x, g, k2).hp;
+        return svf2_.step(hp1, g, k2).hp;
+    }
+
+    double processMulti(double x, double f1, double f2, double f2Param, double r, int type) noexcept
+    {
+        const double g1 = std::tan(tables::PI * f1 * invSr_);
+        const double g2 = std::tan(tables::PI * f2 * invSr_);
+        const double k = svfDamping(r);
+
+        // 0: LP-BP Parallel
+        if (type == 0) {
+            const double lp = svf1_.step(x, g1, k).lp;
+            const double bp = svf2_.step(x, g2, k).bp * (0.65 + 0.35 * k);
+            return 0.707 * (lp + bp);
+        }
+        // 1: LP-HP Parallel (matched passband polarity per Manual p. 92 plot)
+        if (type == 1) {
+            const double lp = svf1_.step(x, g1, k).lp;
+            const double hp = svf2_.step(x, g2, k).hp;
+            return 0.707 * (lp + hp);
+        }
+        // 2: HP-LP Series (F1 > F2 attenuates toward silence per Manual p. 93)
+        if (type == 2) {
+            const double hp = svf1_.step(x, g1, k).hp;
+            return svf2_.step(hp, g2, k).lp;
+        }
+        // 3: BP-BP Parallel
+        if (type == 3) {
+            const double norm = 0.65 + 0.35 * k;
+            const double bp1 = svf1_.step(x, g1, k).bp * norm;
+            const double bp2 = svf2_.step(x, g2, k).bp * norm;
+            return 0.707 * (bp1 + bp2);
+        }
+
+        // 4: Multi Peak & 5: Multi Notch (3 x 180-deg allpass filters, Manual pp. 95-96)
+        // estimate: spread ratio 1.12x to 4.2x controlled by Frequency2
+        const double spreadNorm = std::clamp(f2Param, 0.0, 127.0) / 127.0;
+        const double spread = 1.12 * std::pow(3.75, spreadNorm);
+        const double fa = std::clamp(f1 / spread, 18.0, maxFreq_ * 0.92);
+        const double fb = std::clamp(f1, 18.0, maxFreq_ * 0.92);
+        const double fc = std::clamp(f1 * spread, 18.0, maxFreq_ * 0.92);
+        const double apQ = 0.75 + 1.45 * r;
+
+        if (type == 4) {
+            // Multi Peak: 3 allpasses with feedback only
+            const double fbGain = 0.92 * std::pow(r, 0.65);
+            const double u = std::tanh(x - fbGain * multiFbState_);
+            double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
+            y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
+            y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
+            multiFbState_ = y;
+            return u * (1.0 - 0.45 * fbGain);
+        }
+
+        // Multi Notch: 3 allpasses with feed-forward + feedback (phaser notches + inter-notch peaks)
+        const double fbGain = 0.85 * std::pow(r, 0.75);
+        const double u = std::tanh(x + fbGain * multiFbState_);
+        double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
+        y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
+        y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
+        multiFbState_ = y;
+        return 0.5 * (x + y);
+    }
+
+    double sr_ = 44100.0;
+    double invSr_ = 1.0 / 44100.0;
+    double maxFreq_ = 20000.0;
+    ZdfSvf svf1_;
+    ZdfSvf svf2_;
+    double onePoleState_ = 0.0;
+    double ladder_[4] = {};
+    Allpass2 ap_[3];
+    double multiFbState_ = 0.0;
+};
+
+} // namespace nl3

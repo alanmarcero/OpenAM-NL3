@@ -1,0 +1,640 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
+// Complete single NL3 synthesis voice: DualOsc, Filter, Amp/Filt/Mod Envs, LFO 1/2, Morph, Glide, optional HQ 2x oversampling.
+#pragma once
+#include "Nl3Filter.h"
+#include "Nl3Mod.h"
+#include "Nl3Osc.h"
+#include "Nl3Program.h"
+#include "Nl3Tables.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace nl3
+{
+
+enum SectionMuteBit : uint8_t
+{
+    MUTE_LFO1 = 1 << 0,
+    MUTE_LFO2 = 1 << 1,
+    MUTE_MENV = 1 << 2,
+    MUTE_OSC1 = 1 << 3,
+    MUTE_OSC2 = 1 << 4,
+    MUTE_OSCMOD = 1 << 5,
+    MUTE_FILTER = 1 << 6
+};
+
+struct VoiceRenderContext
+{
+    double wheel = 0.0;
+    double atouch = 0.0;
+    double pitchBendSemi = 0.0;
+    double masterTuneSemi = 0.0;
+    double bpm = 120.0;
+    double beatsPerSample = 0.0;
+    bool hostPlaying = false;
+    bool highQuality2x = true;
+    uint8_t muteMask = 0;
+
+    // Pre-resolved active target parameter IDs for mode-multiplexed Morph slots (computed once per block)
+    int morphTarget[N_MORPH_SLOTS] = {};
+    int s1Target = P_OSC1_SHAPE;
+    int s2Target = P_OSC2_SHAPE;
+    int c2Target = P_OSC2_COARSE;
+    int f2Target = P_OSC2_FINE;
+    bool isDistLp = false;
+    double glideSemiPerSample = 1.0;
+};
+
+class Nl3Voice
+{
+public:
+    static constexpr int CTRL_INTERVAL = 16;
+
+    void prepare(double sampleRate) noexcept
+    {
+        sr_ = std::max(8000.0, sampleRate);
+        invSr_ = 1.0 / sr_;
+        osc1x_.prepare(sr_);
+        osc2x_.prepare(sr_ * 2.0);
+        filt1x_.prepare(sr_);
+        filt2x_.prepare(sr_ * 2.0);
+        ampEnv_.prepare(sr_);
+        filtEnv_.prepare(sr_);
+        modEnv_.prepare(sr_);
+        lfo1_.prepare(sr_);
+        lfo2_.prepare(sr_);
+        dcCoeff_ = std::exp(-tables::TWO_PI * 7.0 * invSr_);
+    }
+
+    void reset() noexcept
+    {
+        active_ = false;
+        gateHeld_ = false;
+        sustainHeld_ = false;
+        logicalId_ = -1;
+        baseKey_ = 60;
+        soundingNote_ = 60;
+        targetPitch_ = 60.0;
+        currentPitch_ = 60.0;
+        velocity01_ = 1.0;
+        stackDetuneCents_ = 0.0;
+        stackPan_ = 0.0;
+        stackGain_ = 1.0;
+        age_ = 0;
+        ctrlCountdown_ = 0;
+        ampEnv_.reset();
+        filtEnv_.reset();
+        modEnv_.reset();
+        filt1x_.reset();
+        filt2x_.reset();
+        dcPrevX_ = 0.0;
+        dcPrevY_ = 0.0;
+        osHist_.fill(0.0);
+        osHistIdx_ = 0;
+    }
+
+    void startNote(int logicalId, int baseKey, int soundingNote, int velocity,
+                   double startPitch, double detuneCents, double pan, double gainScale,
+                   uint32_t seedOffset, double phaseOffset, bool legato,
+                   const Nl3Voice *legatoDonor, const Program &p, uint64_t age) noexcept
+    {
+        active_ = true;
+        gateHeld_ = true;
+        sustainHeld_ = false;
+        logicalId_ = logicalId;
+        baseKey_ = baseKey;
+        soundingNote_ = soundingNote;
+        targetPitch_ = static_cast<double>(soundingNote);
+        currentPitch_ = startPitch;
+        velocity01_ = std::clamp(velocity, 1, 127) / 127.0;
+        stackDetuneCents_ = detuneCents;
+        stackPan_ = pan;
+        stackGain_ = gainScale;
+        age_ = age;
+        ctrlCountdown_ = 0;
+
+        if (!legato) {
+            osc1x_.reset(seedOffset, phaseOffset);
+            osc2x_.reset(seedOffset, phaseOffset);
+            filt1x_.reset();
+            filt2x_.reset();
+            osHist_.fill(0.0);
+            osHistIdx_ = 0;
+            dcPrevX_ = 0.0;
+            dcPrevY_ = 0.0;
+            ampEnv_.trigger(false);
+            filtEnv_.trigger(false);
+            modEnv_.trigger(false);
+            lfo1_.triggerOnNote(p.core[P_LFO1_ENV_KBS], p.core[P_LFO1_SYNC] != 0);
+            lfo2_.triggerOnNote(p.core[P_LFO2_ENV_KBS], p.core[P_LFO2_SYNC] != 0);
+            return;
+        }
+
+        if (legatoDonor != nullptr && legatoDonor != this) {
+            ampEnv_.copyStateFrom(legatoDonor->ampEnv_);
+            filtEnv_.copyStateFrom(legatoDonor->filtEnv_);
+            modEnv_.copyStateFrom(legatoDonor->modEnv_);
+        }
+        ampEnv_.trigger(true);
+        filtEnv_.trigger(true);
+        modEnv_.trigger(true);
+    }
+
+    void updateRetarget(int newBaseKey, int newSoundingNote, double detuneCents,
+                        double pan, double gainScale, bool glideActive, bool legato,
+                        const Program &p) noexcept
+    {
+        baseKey_ = newBaseKey;
+        soundingNote_ = newSoundingNote;
+        targetPitch_ = static_cast<double>(newSoundingNote);
+        if (!glideActive)
+            currentPitch_ = targetPitch_;
+        stackDetuneCents_ = detuneCents;
+        stackPan_ = pan;
+        stackGain_ = gainScale;
+        gateHeld_ = true;
+        sustainHeld_ = false;
+        ctrlCountdown_ = 0;
+        if (!legato) {
+            ampEnv_.trigger(false);
+            filtEnv_.trigger(false);
+            modEnv_.trigger(false);
+            lfo1_.triggerOnNote(p.core[P_LFO1_ENV_KBS], p.core[P_LFO1_SYNC] != 0);
+            lfo2_.triggerOnNote(p.core[P_LFO2_ENV_KBS], p.core[P_LFO2_SYNC] != 0);
+        }
+    }
+
+    void updateStackParams(double detuneCents, double pan, double gainScale) noexcept
+    {
+        stackDetuneCents_ = detuneCents;
+        stackPan_ = pan;
+        stackGain_ = gainScale;
+        ctrlCountdown_ = 0;
+    }
+
+    void releaseNote(bool sustainPedalDown) noexcept
+    {
+        gateHeld_ = false;
+        if (sustainPedalDown) {
+            sustainHeld_ = true;
+            return;
+        }
+        ampEnv_.release();
+        filtEnv_.release();
+        modEnv_.release();
+    }
+
+    void releaseSustain() noexcept
+    {
+        if (!sustainHeld_)
+            return;
+        sustainHeld_ = false;
+        if (!gateHeld_) {
+            ampEnv_.release();
+            filtEnv_.release();
+            modEnv_.release();
+        }
+    }
+
+    bool isActive() const noexcept { return active_; }
+    bool isGateHeld() const noexcept { return gateHeld_; }
+    int logicalId() const noexcept { return logicalId_; }
+    int baseKey() const noexcept { return baseKey_; }
+    int soundingNote() const noexcept { return soundingNote_; }
+    double currentPitch() const noexcept { return currentPitch_; }
+    double ampLevel() const noexcept { return ampEnv_.level(); }
+    uint64_t age() const noexcept { return age_; }
+
+    // Process a cache-hot chunk of samples into sumL/sumR with fixed 16-sample control-rate caching.
+    void processChunk(const Program &p, const VoiceRenderContext &ctx,
+                      const double *monoLfo1Buf, const double *monoLfo2Buf,
+                      const double *vibBuf, double startPpq,
+                      double *sumL, double *sumR, int numSamples) noexcept
+    {
+        if (!active_ || numSamples <= 0)
+            return;
+
+        const bool lfo1Mono = (p.core[P_LFO1_MONO] != 0);
+        const bool lfo2Mono = (p.core[P_LFO2_MONO] != 0);
+        const bool lfo1Sync = (p.core[P_LFO1_SYNC] != 0);
+        const bool lfo2Sync = (p.core[P_LFO2_SYNC] != 0);
+        const int lfo1Wave = p.core[P_LFO1_WAVE];
+        const int lfo2Wave = p.core[P_LFO2_WAVE];
+        const int lfo1EnvKbs = p.core[P_LFO1_ENV_KBS];
+        const int lfo2EnvKbs = p.core[P_LFO2_ENV_KBS];
+        const int lfo1SyncDiv = p.core[P_LFO1_SYNC_DIV];
+        const int lfo2SyncDiv = p.core[P_LFO2_SYNC_DIV];
+        const int lfo1Dest = p.core[P_LFO1_DEST];
+        const int lfo2Dest = p.core[P_LFO2_DEST];
+        const bool lfo1Inv = (p.core[P_LFO1_INV] != 0);
+        const bool lfo2Inv = (p.core[P_LFO2_INV] != 0);
+        const bool lfo1Env = (!lfo1Sync && lfo1EnvKbs == 1);
+        const bool lfo2Env = (!lfo2Sync && lfo2EnvKbs == 1);
+
+        const int menvDest = p.core[P_MENV_DEST];
+        const bool menvAr = (p.core[P_MENV_MODE] != 0);
+        const bool menvInv = (p.core[P_MENV_INV] != 0);
+        const bool muteLfo1 = (ctx.muteMask & MUTE_LFO1) != 0;
+        const bool muteLfo2 = (ctx.muteMask & MUTE_LFO2) != 0;
+        const bool muteMenv = (ctx.muteMask & MUTE_MENV) != 0;
+        const bool fEnvInv = (p.core[P_FENV_INV] != 0);
+        const bool f2EnvOn = (p.core[P_FILT_MODE] != 0 && p.core[P_FILT2_ENV] != 0);
+        const bool kbtOn = (p.core[P_FILT1_KBT] != 0);
+        const double octaveShiftSemi = static_cast<double>((p.core[P_OCTAVE_SHIFT] - 2) * 12);
+
+        const bool hasAudioRatePitchMod = (lfo1Dest <= 2 && lfo1AmtCached_ > 0.0)
+                                       || (lfo2Dest <= 2 && lfo2AmtCached_ > 0.0)
+                                       || (menvDest <= 2 && menvAmtCached_ > 0.0);
+        const bool hasAudioRateFiltMod = (lfo1Dest >= 3 && lfo1Dest <= 5 && lfo1AmtCached_ > 0.0)
+                                      || (lfo2Dest >= 3 && lfo2Dest <= 5 && lfo2AmtCached_ > 0.0)
+                                      || (menvDest >= 3 && menvDest <= 5 && menvAmtCached_ > 0.0)
+                                      || (fEnvAmtCached_ > 0.0);
+
+        int idx = 0;
+        while (idx < numSamples) {
+            if (ctrlCountdown_ <= 0) {
+                refreshControlCache(p, ctx);
+                ctrlCountdown_ = CTRL_INTERVAL;
+            }
+            const int step = std::min(numSamples - idx, ctrlCountdown_);
+            ctrlCountdown_ -= step;
+
+            // Static base OscModInputs & FilterInputs for this <=16-sample sub-block
+            OscModInputs oi = cachedOscIn_;
+            FilterInputs fi = cachedFiltIn_;
+
+            const bool gliding = (currentPitch_ != targetPitch_);
+            const bool needPitchUpdate = gliding || hasAudioRatePitchMod || (vibBuf[idx] != 0.0);
+            const bool needFiltUpdate = hasAudioRateFiltMod || (gliding && kbtOn);
+
+            double curBaseF1Hz = cachedBaseF1Hz_;
+            double curBaseF2Hz = cachedBaseF2Hz_;
+
+            for (int k = 0; k < step; ++k) {
+                const int sIdx = idx + k;
+
+                // 1. Constant-rate glide
+                if (gliding && currentPitch_ != targetPitch_) {
+                    const double diff = targetPitch_ - currentPitch_;
+                    if (std::abs(diff) <= ctx.glideSemiPerSample)
+                        currentPitch_ = targetPitch_;
+                    if (std::abs(diff) > ctx.glideSemiPerSample)
+                        currentPitch_ += (diff > 0.0 ? ctx.glideSemiPerSample : -ctx.glideSemiPerSample);
+                }
+
+                // 2. Fast zero-transcendental Envelope steps
+                const double ampEnvVal = ampEnv_.stepAdsrFast(ampCoeffs_);
+                if (ampEnv_.isIdle()) {
+                    active_ = false;
+                    return;
+                }
+                const double filtEnvVal = filtEnv_.stepAdsrFast(filtCoeffs_);
+                const double modEnvRaw = modEnv_.stepModEnvFast(modCoeffs_, gateHeld_ || sustainHeld_);
+
+                // 3. Fast audio-rate LFO steps
+                const double ppq = startPpq + static_cast<double>(sIdx) * ctx.beatsPerSample;
+                const double lfo1Bip = lfo1Mono
+                    ? monoLfo1Buf[sIdx]
+                    : lfo1_.stepFast(lfo1Dt_, lfo1Wave, lfo1EnvKbs, lfo1Sync, lfo1SyncDiv, ppq, ctx.hostPlaying);
+                const double lfo2Bip = lfo2Mono
+                    ? monoLfo2Buf[sIdx]
+                    : lfo2_.stepFast(lfo2Dt_, lfo2Wave, lfo2EnvKbs, lfo2Sync, lfo2SyncDiv, ppq, ctx.hostPlaying);
+
+                const double menvMod = (muteMenv || menvAmtCached_ <= 0.0)
+                    ? 0.0
+                    : evalModEnvDestinationMod(modEnvRaw, menvDest, menvAr, menvInv, menvAmtCached_);
+
+                double lfo1Amt = muteLfo1 ? 0.0 : lfo1AmtCached_;
+                if (menvDest == 11 && !muteLfo1)
+                    lfo1Amt = std::clamp(lfo1Amt + menvMod, 0.0, 127.0);
+                const double lfo2Amt = muteLfo2 ? 0.0 : lfo2AmtCached_;
+
+                const double lfo1Mod = (lfo1Amt > 0.0 || (lfo1Dest == 11))
+                    ? evalLfoDestinationMod(lfo1Bip, lfo1Dest, true, lfo1Env, lfo1Inv, lfo1Amt)
+                    : 0.0;
+                const double lfo2Mod = (lfo2Amt > 0.0)
+                    ? evalLfoDestinationMod(lfo2Bip, lfo2Dest, false, lfo2Env, lfo2Inv, lfo2Amt)
+                    : 0.0;
+
+                double osc1PitchSemi = 0.0;
+                double osc2PitchSemi = 0.0;
+                double filt1Mod = 0.0;
+                double filt2Mod = 0.0;
+                double shape1Mod = 0.0;
+                double shape2Mod = 0.0;
+                double oscModOffset = 0.0;
+                double oscMixOffset = 0.0;
+                double resOffset = 0.0;
+                double preAmpGain = 1.0;
+                double lfoPan = 0.0;
+
+                auto routeCommon = [&](int dest, double val) noexcept {
+                    if (val == 0.0)
+                        return;
+                    if (dest == 0 || dest == 2) osc1PitchSemi += val;
+                    if (dest == 1 || dest == 2) osc2PitchSemi += val;
+                    if (dest == 3 || dest == 5) filt1Mod += val;
+                    if (dest == 4 || dest == 5) filt2Mod += val;
+                    if (dest == 6 || dest == 8) shape1Mod += val;
+                    if (dest == 7 || dest == 8) shape2Mod += val;
+                    if (dest == 9) oscModOffset += val;
+                };
+
+                routeCommon(lfo1Dest, lfo1Mod);
+                if (lfo1Dest == 10) oscMixOffset += lfo1Mod;
+                if (lfo1Dest == 11) preAmpGain = lfo1Mod;
+
+                routeCommon(lfo2Dest, lfo2Mod);
+                if (lfo2Dest == 10) resOffset += lfo2Mod;
+                if (lfo2Dest == 11) lfoPan = lfo2Mod;
+
+                routeCommon(menvDest, menvMod);
+                if (menvDest == 10) oscMixOffset += menvMod;
+
+                const double commonNote = currentPitch_ + octaveShiftSemi + ctx.pitchBendSemi
+                                        + vibBuf[sIdx] + ctx.masterTuneSemi + (stackDetuneCents_ * 0.01);
+                if (needPitchUpdate || osc1PitchSemi != 0.0 || osc2PitchSemi != 0.0) {
+                    const double baseHz = tables::midiNoteToHz(commonNote);
+                    oi.osc1FreqHz = (osc1PitchSemi == 0.0) ? baseHz : tables::midiNoteToHz(commonNote + osc1PitchSemi);
+                    oi.osc2BaseFreqHz = baseHz;
+                    oi.osc2PitchModRatio = (osc2PitchSemi == 0.0) ? 1.0 : std::pow(2.0, osc2PitchSemi / 12.0);
+                    oi.voiceNote = commonNote;
+                }
+
+                if (shape1Mod != 0.0) {
+                    const double effS1 = std::clamp(morphCached_.slotVal[MS_OSC1_SHAPE] + shape1Mod, 0.0, 127.0);
+                    if (ctx.s1Target == P_OSC1_SHAPE) oi.osc1Shape = effS1;
+                    if (ctx.s1Target == P_OSC1_SYNC_TUNE) oi.osc1SyncTune = effS1;
+                    if (ctx.s1Target == P_OSC1_NOISE_SEED) oi.osc1NoiseSeed = effS1;
+                    if (ctx.s1Target == P_OSC1_FM_AMT) oi.osc1FmAmt = effS1;
+                }
+                if (shape2Mod != 0.0) {
+                    const double effS2 = std::clamp(morphCached_.slotVal[MS_OSC2_SHAPE] + shape2Mod, 0.0, 127.0);
+                    if (ctx.s2Target == P_OSC2_SHAPE) oi.osc2Shape = effS2;
+                    if (ctx.s2Target == P_OSC2_SYNC_TUNE) oi.osc2SyncTune = effS2;
+                    if (ctx.s2Target == P_OSC2_NOISE_SEED) oi.osc2NoiseSeed = effS2;
+                    if (ctx.s2Target == P_OSC2_FM_AMT) oi.osc2FmAmt = effS2;
+                }
+                oi.oscModAmt = std::clamp(morphCached_.slotVal[MS_OSCMOD] + oscModOffset, 0.0, 127.0);
+                oi.oscMix = std::clamp(morphCached_.slotVal[MS_OSCMIX] + oscMixOffset, 0.0, 127.0);
+
+                if (needFiltUpdate || filt1Mod != 0.0 || filt2Mod != 0.0) {
+                    const double fEnvContrib = fEnvInv ? (fEnvAmtCached_ * (1.0 - filtEnvVal)) : (fEnvAmtCached_ * filtEnvVal);
+                    const double kbtOffset = kbtOn ? ((commonNote - 36.0) * (127.0 / 128.43)) : 0.0;
+                    const double effF1 = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + kbtOffset + fEnvContrib + filt1Mod, 0.0, 127.0);
+                    curBaseF1Hz = tables::filterCutoffHz(effF1);
+                    if (f2EnvOn || filt2Mod != 0.0) {
+                        const double effF2 = std::clamp(baseF2ParamCached_ + (f2EnvOn ? fEnvContrib : 0.0) + filt2Mod, 0.0, 127.0);
+                        fi.freq2Param = effF2;
+                        curBaseF2Hz = tables::filterCutoffHz(effF2);
+                    }
+                }
+                if (resOffset != 0.0)
+                    fi.res01 = std::clamp(morphCached_.slotVal[MS_FILT_RES] + resOffset, 0.0, 127.0) / 127.0;
+
+                // 4. Audio Core (1x or HQ 2x oversampling)
+                double voiceAudio = 0.0;
+                if (ctx.highQuality2x) {
+                    for (int sub = 0; sub < 2; ++sub) {
+                        const OscSampleOut os = osc2x_.process(oi);
+                        fi.freq1Hz = curBaseF1Hz + os.filterFmSignal;
+                        fi.freq2Hz = curBaseF2Hz + os.filterFmSignal;
+                        const double subSig = filt2x_.process(os.toFilter, fi) + os.bypassFilter;
+                        pushHalfband(subSig);
+                    }
+                    voiceAudio = evalHalfband();
+                }
+                if (!ctx.highQuality2x) {
+                    const OscSampleOut os = osc1x_.process(oi);
+                    fi.freq1Hz = curBaseF1Hz + os.filterFmSignal;
+                    fi.freq2Hz = curBaseF2Hz + os.filterFmSignal;
+                    voiceAudio = filt1x_.process(os.toFilter, fi) + os.bypassFilter;
+                }
+
+                // 5. VCA + DC Block + Stereo Pan
+                const double rawOut = voiceAudio * preAmpGain * ampEnvVal * cachedOutGain_;
+                const double dcClean = rawOut - dcPrevX_ + dcCoeff_ * dcPrevY_;
+                dcPrevX_ = rawOut;
+                dcPrevY_ = dcClean;
+
+                if (lfoPan == 0.0) {
+                    sumL[sIdx] += dcClean * cachedPanL_;
+                    sumR[sIdx] += dcClean * cachedPanR_;
+                    continue;
+                }
+                const double totalPan = std::clamp(stackPan_ + lfoPan, -1.0, 1.0);
+                const double angle = (totalPan + 1.0) * (tables::PI * 0.25);
+                sumL[sIdx] += dcClean * std::cos(angle);
+                sumR[sIdx] += dcClean * std::sin(angle);
+            }
+            idx += step;
+        }
+    }
+
+private:
+    static constexpr int HB_TAPS = 15;
+    static constexpr double HB_COEFFS[HB_TAPS] = {
+        -0.004804, 0.0, 0.025210, 0.0, -0.078556, 0.0, 0.308150,
+         0.500000,
+         0.308150, 0.0, -0.078556, 0.0, 0.025210, 0.0, -0.004804
+    };
+
+    void refreshControlCache(const Program &p, const VoiceRenderContext &ctx) noexcept
+    {
+        // Evaluate all 26 Morph slots using pre-resolved target indices
+        const double kbdSrc = tables::keyboardMorphSource(soundingNote_);
+        const bool lfo1Sync = (p.core[P_LFO1_SYNC] != 0);
+        const bool lfo2Sync = (p.core[P_LFO2_SYNC] != 0);
+
+        for (int s = 0; s < N_MORPH_SLOTS; ++s) {
+            const int activeParam = ctx.morphTarget[s];
+            const double base = (activeParam >= 0 && activeParam < N_CORE_PARAMS)
+                ? static_cast<double>(p.core[static_cast<size_t>(activeParam)])
+                : 0.0;
+            const bool skip = (s == MS_LFO1_RATE && lfo1Sync) || (s == MS_LFO2_RATE && lfo2Sync);
+            if (skip) {
+                morphCached_.slotVal[static_cast<size_t>(s)] = base;
+                continue;
+            }
+            const double delta = ctx.wheel * static_cast<double>(p.morph[MORPH_WHEEL][static_cast<size_t>(s)])
+                               + ctx.atouch * static_cast<double>(p.morph[MORPH_ATOUCH][static_cast<size_t>(s)])
+                               + velocity01_ * static_cast<double>(p.morph[MORPH_VELOCITY][static_cast<size_t>(s)])
+                               + kbdSrc * static_cast<double>(p.morph[MORPH_KEYBOARD][static_cast<size_t>(s)]);
+            morphCached_.slotVal[static_cast<size_t>(s)] = std::clamp(base + delta, 0.0, 127.0);
+        }
+
+        ampCoeffs_ = ampEnv_.computeAdsrCoeffs(
+            morphCached_.slotVal[MS_AENV_ATK], morphCached_.slotVal[MS_AENV_DEC],
+            morphCached_.slotVal[MS_AENV_SUS], morphCached_.slotVal[MS_AENV_REL],
+            p.core[P_AENV_EXP_ATK] != 0);
+        filtCoeffs_ = filtEnv_.computeAdsrCoeffs(
+            morphCached_.slotVal[MS_FENV_ATK], morphCached_.slotVal[MS_FENV_DEC],
+            morphCached_.slotVal[MS_FENV_SUS], morphCached_.slotVal[MS_FENV_REL],
+            p.core[P_FENV_EXP_ATK] != 0);
+        modCoeffs_ = modEnv_.computeModEnvCoeffs(
+            morphCached_.slotVal[MS_MENV_ATK], morphCached_.slotVal[MS_MENV_DEC_REL],
+            p.core[P_MENV_EXP_ATK] != 0, p.core[P_MENV_MODE] != 0, p.core[P_MENV_REPEAT] != 0);
+
+        lfo1Dt_ = lfo1_.computeDt(morphCached_.slotVal[MS_LFO1_RATE], lfo1Sync, p.core[P_LFO1_SYNC_DIV], ctx.bpm);
+        lfo2Dt_ = lfo2_.computeDt(morphCached_.slotVal[MS_LFO2_RATE], lfo2Sync, p.core[P_LFO2_SYNC_DIV], ctx.bpm);
+        lfo1AmtCached_ = morphCached_.slotVal[MS_LFO1_AMT];
+        lfo2AmtCached_ = morphCached_.slotVal[MS_LFO2_AMT];
+        menvAmtCached_ = morphCached_.slotVal[MS_MENV_AMT];
+        fEnvAmtCached_ = morphCached_.slotVal[MS_FENV_AMT] * ((p.core[P_FENV_VEL] != 0) ? velocity01_ : 1.0);
+
+        const double octaveShiftSemi = static_cast<double>((p.core[P_OCTAVE_SHIFT] - 2) * 12);
+        const double commonNote = currentPitch_ + octaveShiftSemi + ctx.pitchBendSemi
+                                + ctx.masterTuneSemi + (stackDetuneCents_ * 0.01);
+        const double baseHz = tables::midiNoteToHz(commonNote);
+
+        OscModInputs oi;
+        oi.osc1FreqHz = baseHz;
+        oi.osc2BaseFreqHz = baseHz;
+        oi.osc2PitchModRatio = 1.0;
+        oi.voiceNote = commonNote;
+        oi.osc1Wave = p.core[P_OSC1_WAVE];
+        oi.osc1Sync = p.core[P_OSC1_SYNC];
+        oi.osc2Wave = p.core[P_OSC2_WAVE];
+        oi.osc2Sync = p.core[P_OSC2_SYNC];
+        oi.osc2KbtOff = p.core[P_OSC2_KBT_OFF];
+        oi.osc2Partial = p.core[P_OSC2_PARTIAL];
+        oi.osc1Shape = static_cast<double>(p.core[P_OSC1_SHAPE]);
+        oi.osc1SyncTune = static_cast<double>(p.core[P_OSC1_SYNC_TUNE]);
+        oi.osc1NoiseSeed = static_cast<double>(p.core[P_OSC1_NOISE_SEED]);
+        oi.osc1FmAmt = static_cast<double>(p.core[P_OSC1_FM_AMT]);
+        if (ctx.s1Target == P_OSC1_SHAPE) oi.osc1Shape = morphCached_.slotVal[MS_OSC1_SHAPE];
+        if (ctx.s1Target == P_OSC1_SYNC_TUNE) oi.osc1SyncTune = morphCached_.slotVal[MS_OSC1_SHAPE];
+        if (ctx.s1Target == P_OSC1_NOISE_SEED) oi.osc1NoiseSeed = morphCached_.slotVal[MS_OSC1_SHAPE];
+        if (ctx.s1Target == P_OSC1_FM_AMT) oi.osc1FmAmt = morphCached_.slotVal[MS_OSC1_SHAPE];
+
+        oi.osc2Shape = static_cast<double>(p.core[P_OSC2_SHAPE]);
+        oi.osc2SyncTune = static_cast<double>(p.core[P_OSC2_SYNC_TUNE]);
+        oi.osc2NoiseSeed = static_cast<double>(p.core[P_OSC2_NOISE_SEED]);
+        oi.osc2FmAmt = static_cast<double>(p.core[P_OSC2_FM_AMT]);
+        if (ctx.s2Target == P_OSC2_SHAPE) oi.osc2Shape = morphCached_.slotVal[MS_OSC2_SHAPE];
+        if (ctx.s2Target == P_OSC2_SYNC_TUNE) oi.osc2SyncTune = morphCached_.slotVal[MS_OSC2_SHAPE];
+        if (ctx.s2Target == P_OSC2_NOISE_SEED) oi.osc2NoiseSeed = morphCached_.slotVal[MS_OSC2_SHAPE];
+        if (ctx.s2Target == P_OSC2_FM_AMT) oi.osc2FmAmt = morphCached_.slotVal[MS_OSC2_SHAPE];
+
+        oi.osc2Coarse = static_cast<double>(p.core[P_OSC2_COARSE]);
+        oi.osc2CarrierPitch = static_cast<double>(p.core[P_OSC2_CARRIER_PITCH]);
+        oi.osc2NoiseFreq = static_cast<double>(p.core[P_OSC2_NOISE_FREQ]);
+        if (ctx.c2Target == P_OSC2_COARSE) oi.osc2Coarse = morphCached_.slotVal[MS_OSC2_COARSE];
+        if (ctx.c2Target == P_OSC2_CARRIER_PITCH) oi.osc2CarrierPitch = morphCached_.slotVal[MS_OSC2_COARSE];
+        if (ctx.c2Target == P_OSC2_NOISE_FREQ) oi.osc2NoiseFreq = morphCached_.slotVal[MS_OSC2_COARSE];
+
+        oi.osc2Fine = static_cast<double>(p.core[P_OSC2_FINE]);
+        oi.osc2ModPitch = static_cast<double>(p.core[P_OSC2_MOD_PITCH]);
+        oi.osc2NoiseType = static_cast<double>(p.core[P_OSC2_NOISE_TYPE]);
+        if (ctx.f2Target == P_OSC2_FINE) oi.osc2Fine = morphCached_.slotVal[MS_OSC2_FINE];
+        if (ctx.f2Target == P_OSC2_MOD_PITCH) oi.osc2ModPitch = morphCached_.slotVal[MS_OSC2_FINE];
+        if (ctx.f2Target == P_OSC2_NOISE_TYPE) oi.osc2NoiseType = morphCached_.slotVal[MS_OSC2_FINE];
+
+        oi.oscModType = p.core[P_OSCMOD_TYPE];
+        oi.oscModAmt = morphCached_.slotVal[MS_OSCMOD];
+        oi.oscMix = morphCached_.slotVal[MS_OSCMIX];
+        oi.oscMixNoise = p.core[P_OSCMIX_NOISE];
+        oi.filtBypass = p.core[P_FILT_BYPASS];
+        oi.muteOsc1 = (ctx.muteMask & MUTE_OSC1) != 0;
+        oi.muteOsc2 = (ctx.muteMask & MUTE_OSC2) != 0;
+        oi.muteOscMod = (ctx.muteMask & MUTE_OSCMOD) != 0;
+        cachedOscIn_ = oi;
+
+        const double kbtOffset = (p.core[P_FILT1_KBT] != 0) ? ((commonNote - 36.0) * (127.0 / 128.43)) : 0.0;
+        const double effF1 = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + kbtOffset, 0.0, 127.0);
+        baseF2ParamCached_ = ctx.isDistLp ? static_cast<double>(p.core[P_FILT_FREQ2]) : morphCached_.slotVal[MS_FILT_FREQ2];
+        cachedBaseF1Hz_ = tables::filterCutoffHz(effF1);
+        cachedBaseF2Hz_ = tables::filterCutoffHz(baseF2ParamCached_);
+
+        cachedFiltIn_.filtMode = p.core[P_FILT_MODE];
+        cachedFiltIn_.filt1Type = p.core[P_FILT1_TYPE];
+        cachedFiltIn_.filt1Slope = p.core[P_FILT1_SLOPE];
+        cachedFiltIn_.filt2Type = p.core[P_FILT2_TYPE];
+        cachedFiltIn_.freq1Hz = cachedBaseF1Hz_;
+        cachedFiltIn_.freq2Hz = cachedBaseF2Hz_;
+        cachedFiltIn_.freq2Param = baseF2ParamCached_;
+        cachedFiltIn_.res01 = morphCached_.slotVal[MS_FILT_RES] / 127.0;
+        cachedFiltIn_.dist01 = (ctx.isDistLp ? morphCached_.slotVal[MS_FILT_FREQ2] : static_cast<double>(p.core[P_FILT_DIST])) / 127.0;
+        cachedFiltIn_.muteFilter = (ctx.muteMask & MUTE_FILTER) != 0;
+
+        cachedOutGain_ = tables::outputLevelGain(morphCached_.slotVal[MS_OUTPUT_LVL]) * stackGain_ * 0.22;
+        const double panAng = (std::clamp(stackPan_, -1.0, 1.0) + 1.0) * (tables::PI * 0.25);
+        cachedPanL_ = std::cos(panAng);
+        cachedPanR_ = std::sin(panAng);
+    }
+
+    void pushHalfband(double s) noexcept
+    {
+        osHist_[static_cast<size_t>(osHistIdx_)] = s;
+        osHistIdx_ = (osHistIdx_ + 1) % HB_TAPS;
+    }
+
+    double evalHalfband() const noexcept
+    {
+        double acc = 0.0;
+        int idx = osHistIdx_;
+        for (int i = 0; i < HB_TAPS; ++i) {
+            acc += HB_COEFFS[i] * osHist_[static_cast<size_t>(idx)];
+            idx = (idx + 1) % HB_TAPS;
+        }
+        return acc;
+    }
+
+    double sr_ = 44100.0;
+    double invSr_ = 1.0 / 44100.0;
+    double dcCoeff_ = 0.999;
+
+    DualOscillator osc1x_;
+    DualOscillator osc2x_;
+    Nl3Filter filt1x_;
+    Nl3Filter filt2x_;
+    Envelope ampEnv_;
+    Envelope filtEnv_;
+    Envelope modEnv_;
+    Nl3Lfo lfo1_;
+    Nl3Lfo lfo2_;
+
+    bool active_ = false;
+    bool gateHeld_ = false;
+    bool sustainHeld_ = false;
+    int logicalId_ = -1;
+    int baseKey_ = 60;
+    int soundingNote_ = 60;
+    double targetPitch_ = 60.0;
+    double currentPitch_ = 60.0;
+    double velocity01_ = 1.0;
+    double stackDetuneCents_ = 0.0;
+    double stackPan_ = 0.0;
+    double stackGain_ = 1.0;
+    uint64_t age_ = 0;
+
+    int ctrlCountdown_ = 0;
+    ResolvedMorphValues morphCached_;
+    Envelope::AdsrCoeffs ampCoeffs_;
+    Envelope::AdsrCoeffs filtCoeffs_;
+    Envelope::ModEnvCoeffs modCoeffs_;
+    OscModInputs cachedOscIn_;
+    FilterInputs cachedFiltIn_;
+    double lfo1Dt_ = 0.0;
+    double lfo2Dt_ = 0.0;
+    double lfo1AmtCached_ = 0.0;
+    double lfo2AmtCached_ = 0.0;
+    double menvAmtCached_ = 0.0;
+    double fEnvAmtCached_ = 0.0;
+    double baseF2ParamCached_ = 100.0;
+    double cachedBaseF1Hz_ = 20000.0;
+    double cachedBaseF2Hz_ = 6000.0;
+    double cachedOutGain_ = 0.22;
+    double cachedPanL_ = 0.70710678;
+    double cachedPanR_ = 0.70710678;
+
+    double dcPrevX_ = 0.0;
+    double dcPrevY_ = 0.0;
+    std::array<double, HB_TAPS> osHist_ = {};
+    int osHistIdx_ = 0;
+};
+
+} // namespace nl3
