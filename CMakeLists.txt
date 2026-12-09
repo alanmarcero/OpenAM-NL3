@@ -73,6 +73,9 @@ juce_add_binary_data(OpenAMNL3Data SOURCES
 set(OPENAMNL3_SOURCES
     src/PluginProcessor.cpp
     src/PluginEditor.cpp
+    src/ui/Look.cpp
+    src/ui/Render.cpp
+    src/ui/EditViews.cpp
     dsp/Nl3Params.cpp
     dsp/Nl3Program.cpp
     dsp/Nl3Syx.cpp
@@ -95,3 +98,21 @@ target_link_libraries(OpenAMNL3 PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
+
+# Headless deterministic renderer & host/UI verifier: -DOPENAMNL3_SNAPSHOT=ON
+option(OPENAMNL3_SNAPSHOT "Build OpenAMNL3Shot deterministic snapshot & UI verification tool" OFF)
+if(OPENAMNL3_SNAPSHOT)
+    juce_add_console_app(OpenAMNL3Shot PRODUCT_NAME "OpenAMNL3Shot")
+    target_sources(OpenAMNL3Shot PRIVATE tools/snapshot.cpp ${OPENAMNL3_SOURCES})
+    target_include_directories(OpenAMNL3Shot PRIVATE dsp src)
+    target_compile_definitions(OpenAMNL3Shot PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_STANDALONE_APPLICATION=1
+        JucePlugin_Build_Standalone=0
+        JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(OpenAMNL3Shot PRIVATE
+        OpenAMNL3Data
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags)
+endif()

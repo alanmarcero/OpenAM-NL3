@@ -266,8 +266,8 @@ public:
             OscModInputs oi = cachedOscIn_;
             FilterInputs fi = cachedFiltIn_;
 
-            const bool gliding = (currentPitch_ != targetPitch_);
-            const bool needPitchUpdate = gliding || hasAudioRatePitchMod || (vibBuf[idx] != 0.0);
+            const bool gliding = std::abs(currentPitch_ - targetPitch_) > 1e-6;
+            const bool needPitchUpdate = gliding || hasAudioRatePitchMod || std::abs(vibBuf[idx]) > 1e-9;
             const bool needFiltUpdate = hasAudioRateFiltMod || (gliding && kbtOn);
 
             double curBaseF1Hz = cachedBaseF1Hz_;
@@ -277,7 +277,7 @@ public:
                 const int sIdx = idx + k;
 
                 // 1. Constant-rate glide
-                if (gliding && currentPitch_ != targetPitch_) {
+                if (gliding && std::abs(currentPitch_ - targetPitch_) > 1e-6) {
                     const double diff = targetPitch_ - currentPitch_;
                     if (std::abs(diff) <= ctx.glideSemiPerSample)
                         currentPitch_ = targetPitch_;

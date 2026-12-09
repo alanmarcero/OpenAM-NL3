@@ -980,9 +980,10 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
     windowScale.store(std::clamp<float>(static_cast<float>(static_cast<double>(state.getProperty("windowScale", 0.75))), 0.4f, 1.5f),
                       std::memory_order_relaxed);
 
+    const nl3::Program snap = getCurrentProgramSnapshot();
     {
         std::lock_guard<std::mutex> lock(progMetaMutex_);
-        compareSnapshot_ = getCurrentProgramSnapshot();
+        compareSnapshot_ = snap;
     }
     programRevision_.fetch_add(1, std::memory_order_relaxed);
 }

@@ -198,7 +198,7 @@ enum ParamId : int
 
     // 4 x 26 = 104 Morph parameters (P_MORPH_BASE + group * 26 + slot)
     P_MORPH_BASE = N_CORE_PARAMS,
-    N_MORPH_PARAMS = N_MORPH_GROUPS * N_MORPH_SLOTS,
+    N_MORPH_PARAMS = static_cast<int>(N_MORPH_GROUPS) * static_cast<int>(N_MORPH_SLOTS),
     N_TOTAL_PARAMS = N_CORE_PARAMS + N_MORPH_PARAMS
 };
 

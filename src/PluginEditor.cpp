@@ -1,16 +1,1625 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
 #include "PluginEditor.h"
+#include "PanelDialog.h"
+#include "PatchFolderIO.h"
+#include "TipsText.h"
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+
+// Action IDs for FRONT panel sculpted buttons
+enum FrontAction : int
+{
+    ACT_WRITE = 1,
+    ACT_IMPORT,
+    ACT_INIT,
+    ACT_BANK_PREV,
+    ACT_BANK_NEXT,
+    ACT_PROG_PREV,
+    ACT_PROG_NEXT,
+    ACT_COMPARE,
+    ACT_CLOCK_MENU,
+    ACT_SOUND_EDIT,
+    ACT_SYNTH_MENU,
+    ACT_PANIC,
+    ACT_PAGE_FRONT,
+    ACT_PAGE_EDIT,
+
+    ACT_ACTIVE_DEVICE,
+    ACT_OCT_DOWN,
+    ACT_OCT_UP,
+    ACT_VIB_SRC,
+    ACT_ARP_RUN,
+    ACT_CHORD_MEM,
+    ACT_KB_HOLD,
+    ACT_GLIDE_MODE,
+    ACT_MONO_MODE,
+    ACT_LEGATO_MODE,
+    ACT_NL3_UNISON,
+    ACT_NL2_UNISON,
+
+    ACT_MORPH_VEL,
+    ACT_MORPH_KBD,
+    ACT_MORPH_AT,
+    ACT_MORPH_WHL,
+    ACT_MONITOR,
+    ACT_SHIFT,
+
+    ACT_LFO1_WAVE,
+    ACT_LFO1_DEST,
+    ACT_LFO2_WAVE,
+    ACT_LFO2_DEST,
+    ACT_MENV_DEST,
+    ACT_OSC1_WAVE,
+    ACT_OSC2_PARTIAL,
+    ACT_OSC2_WAVE,
+    ACT_OSCMOD_TYPE,
+    ACT_FENV_VEL,
+    ACT_FILT_SLOPE,
+    ACT_FILT1_TYPE,
+    ACT_FILT1_KBT,
+    ACT_FILT2_TYPE
+};
+
+const juce::Rectangle<float> LCD_BEZEL_MM{226.0f, 13.6f, 76.8f, 29.4f};
+const juce::Point<float> ROTARY_DIAL_MM{317.8f, 44.0f};
+const juce::Rectangle<float> PITCH_7SEG_MM{204.2f, 77.6f, 21.0f, 10.8f};
+
+} // namespace
 
 OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
-    : AudioProcessorEditor(&p), proc_(p)
+    : AudioProcessorEditor(&p),
+      proc_(p),
+      editViews_(p,
+                 [this](const juce::String &l1, const juce::String &l2) { showTransientLcd(l1, l2); },
+                 [this]() {
+                     tooltipsEnabled_ = !tooltipsEnabled_;
+                     if (tooltipsEnabled_ && tooltipWindow_ == nullptr)
+                         tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+                     if (!tooltipsEnabled_)
+                         tooltipWindow_.reset();
+                 })
 {
-    setSize(1380, 576);
+    setLookAndFeel(&look_);
+    tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+
+    buildControlDefs();
+    addChildComponent(editViews_);
+
+    uiPage_ = std::clamp(proc_.uiPage.load(std::memory_order_relaxed), 0, 1);
+    editViews_.setVisible(uiPage_ == 1);
+
+    // Fixed Rack 3 aspect ratio 1840:768 (2.396:1), opening cleanly at 0.75x (1380x576)
+    constrainer_.setFixedAspectRatio(static_cast<double>(nl3ui::PANEL_W) / static_cast<double>(nl3ui::PANEL_H));
+    constrainer_.setMinimumWidth(static_cast<int>(std::round(nl3ui::PANEL_W * 0.40)));
+    constrainer_.setMaximumWidth(static_cast<int>(std::round(nl3ui::PANEL_W * 1.60)));
+    setConstrainer(&constrainer_);
+    setResizable(true, true);
+
+    const float savedScale = std::clamp(proc_.windowScale.load(std::memory_order_relaxed), 0.40f, 1.60f);
+    setSize(static_cast<int>(std::round(nl3ui::PANEL_W * savedScale)),
+            static_cast<int>(std::round(nl3ui::PANEL_H * savedScale)));
+
+    startTimerHz(30);
+}
+
+OpenAmNl3Editor::~OpenAmNl3Editor()
+{
+    stopTimer();
+    setLookAndFeel(nullptr);
+}
+
+void OpenAmNl3Editor::buildControlDefs()
+{
+    using RC = nl3ui::RingColorClass;
+    using ES = nl3ui::EncoderScale;
+    using BS = nl3ui::ButtonStyle;
+
+    // All 26 15-LED Ring Encoders (exact Rack 3 grid coordinates in mm, tuned for crisp zero-overlap clearance)
+    encoders_ = {
+        // Column 1: LFO 1 (y=86.6), LFO 2 (y=122.8), MOD ENV (y=159.0)
+        {{50.0f,  86.6f}, nl3::MS_LFO1_RATE,    RC::AllRed,             ES::LfoRate,    "Rate",       "Clock",   nl3::P_LFO1_SYNC,    true},
+        {{140.5f, 86.6f}, nl3::MS_LFO1_AMT,     RC::ZeroOffGreen,       ES::ZeroToTen,  "Amount",     "Invert",  nl3::P_LFO1_INV,     true},
+        {{50.0f, 122.8f}, nl3::MS_LFO2_RATE,    RC::AllRed,             ES::LfoRate,    "Rate",       "Clock",   nl3::P_LFO2_SYNC,    true},
+        {{140.5f,122.8f}, nl3::MS_LFO2_AMT,     RC::ZeroOffGreen,       ES::ZeroToTen,  "Amount",     "Invert",  nl3::P_LFO2_INV,     true},
+        {{50.0f, 159.0f}, nl3::MS_MENV_ATK,     RC::AllRed,             ES::EnvTime,    "Attack",     "",        nl3::P_MENV_EXP_ATK, true},
+        {{82.7f, 159.0f}, nl3::MS_MENV_DEC_REL, RC::AllRed,             ES::EnvTime,    "Decay",      "Release", nl3::P_MENV_MODE,    true},
+        {{140.5f,159.0f}, nl3::MS_MENV_AMT,     RC::ZeroOffGreen,       ES::ZeroToTen,  "Amount",     "Invert",  nl3::P_MENV_INV,     true},
+
+        // Column 2: OSC 1, OSC 2, Osc Mod, Osc Mix (compact 0.86x rings on Osc Mod/Mix for crisp margins!)
+        {{173.2f,122.5f}, nl3::MS_OSC1_SHAPE,   RC::ZeroOffGreen,       ES::None,       "Shape1",     "",        -1,                  false, 1.0f},
+        {{206.0f,103.6f}, nl3::MS_OSC2_COARSE,  RC::BipolarCenterGreen, ES::None,       "Coarse",     "",        -1,                  false, 1.0f},
+        {{206.0f,130.0f}, nl3::MS_OSC2_FINE,    RC::BipolarCenterGreen, ES::None,       "Fine",       "NoiseSel",-1,                  false, 1.0f},
+        {{238.5f,122.5f}, nl3::MS_OSC2_SHAPE,   RC::ZeroOffGreen,       ES::None,       "Shape2",     "",        -1,                  false, 1.0f},
+        {{173.2f,162.4f}, nl3::MS_OSCMOD,       RC::ZeroOffGreen,       ES::ZeroToTen,  "Modulation", "",        -1,                  false, 0.86f},
+        {{237.6f,160.8f}, nl3::MS_OSCMIX,       RC::AllRed,             ES::None,       "Osc Mix",    "Noise3",  nl3::P_OSCMIX_NOISE, true,  0.86f},
+
+        // Column 3: AMP ENV, OUTPUT, FILTER ENV, FILTER
+        {{272.3f, 86.6f}, nl3::MS_AENV_ATK,     RC::AllRed,             ES::EnvTime,    "Attack",     "",        nl3::P_AENV_EXP_ATK, true},
+        {{304.6f, 86.6f}, nl3::MS_AENV_DEC,     RC::AllRed,             ES::EnvTime,    "Decay",      "",        -1,                  false},
+        {{337.2f, 86.6f}, nl3::MS_AENV_SUS,     RC::AllRed,             ES::ZeroToTen,  "Sustain",    "",        -1,                  false},
+        {{369.8f, 86.6f}, nl3::MS_AENV_REL,     RC::AllRed,             ES::EnvTime,    "Release",    "",        -1,                  false},
+        {{413.3f, 86.6f}, nl3::MS_OUTPUT_LVL,   RC::AllRed,             ES::ZeroToTen,  "Level",      "",        -1,                  false},
+
+        {{272.3f,123.0f}, nl3::MS_FENV_ATK,     RC::AllRed,             ES::EnvTime,    "Attack",     "",        nl3::P_FENV_EXP_ATK, true},
+        {{304.6f,123.0f}, nl3::MS_FENV_DEC,     RC::AllRed,             ES::EnvTime,    "Decay",      "",        -1,                  false},
+        {{337.2f,123.0f}, nl3::MS_FENV_SUS,     RC::AllRed,             ES::ZeroToTen,  "Sustain",    "",        -1,                  false},
+        {{369.8f,123.0f}, nl3::MS_FENV_REL,     RC::AllRed,             ES::EnvTime,    "Release",    "",        -1,                  false},
+        {{413.3f,123.0f}, nl3::MS_FENV_AMT,     RC::ZeroOffGreen,       ES::ZeroToTen,  "EnvAmt",     "",        nl3::P_FENV_INV,     true},
+
+        {{272.0f,160.8f}, nl3::MS_FILT_FREQ1,   RC::AllRed,             ES::FilterFreq, "Frequency1", "",        -1,                  false},
+        {{340.5f,160.8f}, nl3::MS_FILT_RES,     RC::AllRed,             ES::ZeroToTen,  "Resonance",  "",        -1,                  false},
+        {{389.0f,160.8f}, nl3::MS_FILT_FREQ2,   RC::AllRed,             ES::FilterFreq, "Freq2/Dist", "",        -1,                  false},
+    };
+
+    // 6 Top-Row White-Pointer Performance Knobs
+    topKnobs_ = {
+        {{21.5f,  27.5f}, nl3::P_MASTER_VOL,        "LEVEL",  true,  -1},
+        {{84.8f,  29.0f}, nl3::P_ARP_RATE,          "Rate",   false, nl3::P_ARP_SYNC},
+        {{123.2f, 29.0f}, nl3::P_GLIDE_RATE,        "Rate",   false, -1},
+        {{162.5f, 29.0f}, nl3::P_NL3_UNISON_DETUNE, "Detune", false, -1},
+        {{179.0f, 29.0f}, nl3::P_NL2_STACK,         "Stack",  false, -1},
+        {{194.5f, 29.0f}, nl3::P_NL2_SPREAD,        "Spread", false, -1},
+    };
+
+    // Sculpted Hardware Buttons across Top Bar & FRONT Sound Panel
+    buttons_ = {
+        // Top-Center Slate Display & Program Controls (always visible on FRONT & EDIT)
+        {{215.6f, 21.5f}, BS::RedH,      ACT_WRITE,       -1, "WRITE", "Save current program (.oamnl3 + native 261B .syx)"},
+        {{215.6f, 36.0f}, BS::CharcoalH, ACT_IMPORT,      -1, "IMPORT","Import .syx / .mid / .zip banks or open Programs folder"},
+        {{215.6f, 50.5f}, BS::CharcoalH, ACT_INIT,        -1, "INIT",  "Initialize Sound Init (Shift+click: FM Init)"},
+        {{232.0f, 55.0f}, BS::CompactH,  ACT_BANK_PREV,   -1, "BNK-",  "Previous Program Bank"},
+        {{248.0f, 55.0f}, BS::CompactH,  ACT_BANK_NEXT,   -1, "BNK+",  "Next Program Bank"},
+        {{264.0f, 55.0f}, BS::CompactH,  ACT_PROG_PREV,   -1, "PREV",  "Previous Program"},
+        {{280.0f, 55.0f}, BS::CompactH,  ACT_PROG_NEXT,   -1, "NEXT",  "Next Program"},
+        {{296.5f, 55.0f}, BS::CompactH,  ACT_COMPARE,     -1, "COMP",  "Compare edited sound with stored original"},
+        {{342.5f, 19.5f}, BS::CompactH,  ACT_CLOCK_MENU,  -1, "CLK",   "Master Clock source, BPM, and Key Sync menu"},
+        {{342.5f, 31.5f}, BS::CompactH,  ACT_SOUND_EDIT,  -1, "SND",   "Open Voice / Arp / Chord Memory EDIT view"},
+        {{342.5f, 43.5f}, BS::CompactH,  ACT_SYNTH_MENU,  -1, "SYN",   "Global Synth settings (Bend, Tune, Quality, Polyphony)"},
+        {{342.5f, 55.5f}, BS::CompactH,  ACT_PANIC,       -1, "PNC",   "Panic: All Notes Off"},
+
+        // Top-Right Native Page Switchers (FRONT / EDIT)
+        {{380.0f, 53.0f}, BS::CharcoalH, ACT_PAGE_FRONT,  -1, "FRONT", "Main hardware front panel"},
+        {{412.0f, 53.0f}, BS::CharcoalH, ACT_PAGE_EDIT,   -1, "EDIT",  "3-view deep editor (all 220 params, 4x26 Morph, Arp Mask, Chord/Stack)"},
+
+        // Top-Left Performance Band
+        {{13.2f,  52.5f}, BS::CharcoalV, ACT_ACTIVE_DEVICE, nl3::P_ACT_PSTICK, "", "Cycle Active Device (P.Stick / S.Pedal; Shift+click: Wheel)"},
+        {{42.6f,  54.0f}, BS::CompactH,  ACT_OCT_DOWN,      nl3::P_OCTAVE_SHIFT, "-", "Octave Shift Down"},
+        {{50.8f,  54.0f}, BS::CompactH,  ACT_OCT_UP,        nl3::P_OCTAVE_SHIFT, "+", "Octave Shift Up (Shift+hold: Note Trig C4 audition)"},
+        {{65.6f,  55.5f}, BS::CharcoalH, ACT_VIB_SRC,       nl3::P_VIB_SOURCE,   "", "Global Vibrato Source (Off / Wheel / A.Touch; Shift: Edit)"},
+        {{84.8f,  55.5f}, BS::CharcoalH, ACT_ARP_RUN,       nl3::P_ARP_RUN,      "", "Arpeggiator Run (Shift: Clock Sync toggle)"},
+        {{104.0f, 36.0f}, BS::CharcoalH, ACT_CHORD_MEM,     nl3::P_CHORD_MEM,    "", "Chord Memory On/Off (Hold: Learn Chord; Shift+click: Stack Learn)"},
+        {{104.0f, 55.5f}, BS::CharcoalH, ACT_KB_HOLD,       nl3::P_KB_HOLD,      "", "Keyboard / Arp Hold latch (Shift+click: Panic)"},
+        {{123.2f, 55.5f}, BS::CharcoalH, ACT_GLIDE_MODE,    nl3::P_GLIDE_MODE,   "", "Glide Mode (Off / On / Auto)"},
+        {{142.4f, 36.0f}, BS::CharcoalH, ACT_MONO_MODE,     nl3::P_MONO_MODE,    "", "Poly / Mono Voice Mode (Shift+click: cycle Last / Lo / Hi)"},
+        {{142.4f, 55.5f}, BS::CharcoalH, ACT_LEGATO_MODE,   nl3::P_LEGATO_MODE,  "", "Mono / Polyphonic Legato Mode"},
+        {{162.5f, 55.5f}, BS::CharcoalH, ACT_NL3_UNISON,    nl3::P_NL3_UNISON,   "", "NL3 UNISON: classic 5-virtual-voice stereo ensemble (zero polyphony loss)"},
+        {{186.75f,55.5f}, BS::CharcoalH, ACT_NL2_UNISON,    nl3::P_NL2_UNISON,   "", "NL2 UNISON: true multi-voice stack & spread (1-24 voices, zero polyphony loss)"},
+
+        // Bottom-Left Utility Column (FRONT only)
+        {{22.8f,  81.6f}, BS::CompactH,   ACT_MORPH_VEL,  -1, "", "Latch Velocity Morph Assign (Shift+click: Clear group)"},
+        {{22.8f,  94.8f}, BS::CompactH,   ACT_MORPH_KBD,  -1, "", "Latch Keyboard Morph Assign (Shift+click: Clear group)"},
+        {{22.8f, 108.0f}, BS::CompactH,   ACT_MORPH_AT,   -1, "", "Latch Aftertouch / Ctrl Pedal Morph Assign (Shift+click: Clear)"},
+        {{22.8f, 121.2f}, BS::CompactH,   ACT_MORPH_WHL,  -1, "", "Latch Mod Wheel Morph Assign (Shift+click: Clear group)"},
+        {{18.8f, 136.0f}, BS::CharcoalH,  ACT_MONITOR,    -1, "", "Monitor / Copy / Mute mode (Shift+click: Paste value)"},
+        {{18.5f, 162.0f}, BS::LightGreyV, ACT_SHIFT,      -1, "", "Shift (click to latch alt functions, or hold Shift key)"},
+
+        // Bottom Sound Engine Selector Buttons (FRONT only)
+        {{82.2f,  95.4f}, BS::CompactH,   ACT_LFO1_WAVE,    nl3::P_LFO1_WAVE,    "", "LFO 1 Waveform (Shift: Free / Env / KB Sync)"},
+        {{110.5f, 95.4f}, BS::CompactH,   ACT_LFO1_DEST,    nl3::P_LFO1_DEST,    "", "LFO 1 Destination (Shift: Mono; Monitor: Mute)"},
+        {{82.2f, 131.6f}, BS::CompactH,   ACT_LFO2_WAVE,    nl3::P_LFO2_WAVE,    "", "LFO 2 Waveform (Shift: Free / Env / KB Sync)"},
+        {{110.5f,131.6f}, BS::CompactH,   ACT_LFO2_DEST,    nl3::P_LFO2_DEST,    "", "LFO 2 Destination (Shift: Mono; Monitor: Mute)"},
+        {{110.5f,167.4f}, BS::CompactH,   ACT_MENV_DEST,    nl3::P_MENV_DEST,    "", "Mod Env Destination (Shift: Repeat; Monitor: Mute)"},
+        {{173.2f, 94.4f}, BS::CompactH,   ACT_OSC1_WAVE,    nl3::P_OSC1_WAVE,    "", "Osc 1 Waveform (Shift: Sync / Dual Sine FM; Monitor: Mute)"},
+        {{195.2f, 83.8f}, BS::CompactH,   ACT_OSC2_PARTIAL, nl3::P_OSC2_PARTIAL, "", "Osc 2 Partial No. mode (Shift: KBT Off fixed Hz)"},
+        {{240.0f, 94.4f}, BS::CompactH,   ACT_OSC2_WAVE,    nl3::P_OSC2_WAVE,    "", "Osc 2 Waveform (Shift: Sync / Dual Sine FM; Monitor: Mute)"},
+        {{196.2f,162.2f}, BS::CompactH,   ACT_OSCMOD_TYPE,  nl3::P_OSCMOD_TYPE,  "", "Osc Mod Mode: DM/DIST/FILT/FM/DFM/RM (Monitor: Mute)"},
+        {{391.5f,123.0f}, BS::CharcoalV,  ACT_FENV_VEL,     nl3::P_FENV_VEL,     "", "Filter Env Velocity sensitivity On/Off"},
+        {{297.2f,167.2f}, BS::CompactH,   ACT_FILT_SLOPE,   nl3::P_FILT1_SLOPE,  "", "Single Filter Slope: 6 dB (BP=Peak EQ) / 12 dB / 24 dB"},
+        {{314.5f,167.2f}, BS::CompactH,   ACT_FILT1_TYPE,   nl3::P_FILT1_TYPE,   "", "Single Filter Type (activates Single Mode; Monitor: Mute Filter)"},
+        {{364.2f,158.0f}, BS::CharcoalV,  ACT_FILT1_KBT,    nl3::P_FILT1_KBT,    "", "Filter 1 KB Track (Shift: Osc2 Bypass / Noise3 Only)"},
+        {{418.0f,167.2f}, BS::CompactH,   ACT_FILT2_TYPE,   nl3::P_FILT2_TYPE,   "", "Multi Filter Type (activates Multi Mode; Shift: Filt2 Env)"},
+    };
+}
+
+void OpenAmNl3Editor::resized()
+{
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+    proc_.windowScale.store(scale, std::memory_order_relaxed);
+
+    // Position 3-view EDIT panel over the exact bottom sound-engine zone, scaled with editor
+    const int ex = static_cast<int>(std::round(24.0f * scale));
+    const int ey = static_cast<int>(std::round(282.0f * scale));
+    const int ew = static_cast<int>(std::round(1792.0f * scale));
+    const int eh = static_cast<int>(std::round(474.0f * scale));
+    editViews_.setBounds(ex, ey, ew, eh);
+    editViews_.setTransform(juce::AffineTransform::scale(scale));
+    // Give EditViewsPanel exact 1:1 internal coordinates (1792 x 474) scaled cleanly via transform
+    editViews_.setBounds(0, 0, 1792, 474);
+    editViews_.setTransform(juce::AffineTransform::scale(scale).translated(static_cast<float>(ex), static_cast<float>(ey)));
+}
+
+void OpenAmNl3Editor::ensureStaticCache(float physScale)
+{
+    const float clamped = std::clamp(physScale, 0.5f, 4.0f);
+    if (bgCache_.isValid() && std::abs(clamped - bgCacheScale_) < 0.01f)
+        return;
+    bgCacheScale_ = clamped;
+    const int w = std::max(1, static_cast<int>(std::ceil(nl3ui::PANEL_W * clamped)));
+    const int h = std::max(1, static_cast<int>(std::ceil(nl3ui::PANEL_H * clamped)));
+    bgCache_ = juce::Image(juce::Image::ARGB, w, h, true);
+    juce::Graphics ig(bgCache_);
+    ig.addTransform(juce::AffineTransform::scale(clamped));
+    paintStaticFrontLayer(ig);
+}
+
+void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
+{
+    using namespace nl3ui;
+
+    drawChassisBase(g);
+    drawTopJackStrip(g);
+    drawWordmark(g);
+
+    // Top-Left Performance Band headers & dividers
+    drawLabel(g, "MASTER LEVEL", {22.5f, 15.2f}, 2.45f, col::inkWhite, Face::michroma, juce::Justification::centred, 34.0f);
+    drawLabel(g, "MIDI In", {42.0f, 20.5f}, 1.9f, col::inkWhite, Face::archivoCond);
+
+    // ACTIVE DEVICE dark inset box
+    const auto actBox = rectMm(7.8f, 40.5f, 30.0f, 21.5f);
+    g.setColour(col::slateDark);
+    g.fillRoundedRectangle(actBox, px(1.8f));
+    g.setColour(col::amber.withAlpha(0.8f));
+    g.drawRoundedRectangle(actBox, px(1.8f), px(0.55f));
+    drawLabel(g, "ACTIVE DEVICE", {22.8f, 43.2f}, 1.75f, col::amber, Face::michroma, juce::Justification::centred, 28.0f);
+    drawLabel(g, "P.Stick", {28.0f, 47.6f}, 1.85f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 15.0f);
+    drawLabel(g, "S.Pedal", {28.0f, 52.6f}, 1.85f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 15.0f);
+    drawLabel(g, "Wheel",   {28.0f, 57.6f}, 1.85f, col::inkShiftSlate, Face::archivoCond, juce::Justification::centredLeft, 15.0f);
+
+    // Octave Shift labels
+    drawLabel(g, "Octave Shift", {46.7f, 40.0f}, 1.9f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 18.0f);
+    drawLabel(g, "Note Trig", {50.8f, 59.8f}, 1.65f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 14.0f);
+
+    // 5 Performance Columns + Expanded 52.0 mm UNISON module
+    struct PerfCol { float x; float w; const char *title; };
+    static constexpr PerfCol PERF_COLS[6] = {
+        {56.5f,  18.2f, "VIBRATO"},
+        {75.7f,  18.2f, "ARPEGGIO"},
+        {94.9f,  18.2f, "KEYBOARD"},
+        {114.1f, 18.2f, "GLIDE"},
+        {133.3f, 18.2f, "VOICE MODE"},
+        {152.5f, 51.5f, "UNISON"},
+    };
+    for (int i = 0; i < 6; ++i) {
+        const auto &pc = PERF_COLS[i];
+        // Vertical dark slate separator on left edge
+        g.setColour(col::slateDark);
+        g.fillRect(rectMm(pc.x - 1.0f, 11.4f, 0.9f, 52.4f));
+        drawAmberSubBar(g, {pc.x + 0.4f, 12.2f, pc.w - 0.8f, 4.8f}, pc.title);
+    }
+
+    // Performance column silkscreen labels
+    drawLabel(g, "Wheel",    {64.6f, 41.5f}, 1.9f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+    drawLabel(g, "A.Touch",  {64.6f, 47.0f}, 1.9f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+    drawLabel(g, "Edit",     {65.6f, 61.0f}, 1.85f, col::inkShiftGrey, Face::archivoCond);
+
+    drawLabel(g, "Rate",     {84.8f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "Clock",    {87.0f, 41.5f}, 1.9f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+    drawLabel(g, "Run",      {87.0f, 47.0f}, 1.9f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+
+    drawLabel(g, "ChordMem", {104.0f, 29.5f}, 1.85f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 18.0f);
+    drawLabel(g, "Stack",    {104.0f, 40.3f}, 1.85f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "KB Hold",  {104.0f, 49.6f}, 1.85f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Panic",    {104.0f, 61.0f}, 1.85f, col::inkShiftGrey, Face::archivoCond);
+
+    drawLabel(g, "Rate",     {123.2f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "On",       {125.5f, 41.5f}, 1.9f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 10.0f);
+    drawLabel(g, "Auto",     {125.5f, 47.0f}, 1.9f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 10.0f);
+
+    drawLabel(g, "Mono",     {142.4f, 29.5f}, 1.9f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Lo",       {138.8f, 41.2f}, 1.85f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "Hi",       {146.0f, 41.2f}, 1.85f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "Legato",   {143.2f, 49.4f}, 1.9f, col::inkWhite, Face::archivoCond);
+
+    // Expanded UNISON Module labels & razor-symmetric routing brackets
+    drawLabel(g, "Detune",   {162.5f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "Stack",    {179.0f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "Spread",   {194.5f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    g.setColour(col::inkWhite.withAlpha(0.65f));
+    g.drawLine(px(162.5f), px(36.2f), px(162.5f), px(42.0f), 1.15f);
+    g.drawLine(px(179.0f), px(36.2f), px(179.0f), px(40.2f), 1.15f);
+    g.drawLine(px(194.5f), px(36.2f), px(194.5f), px(40.2f), 1.15f);
+    g.drawLine(px(179.0f), px(40.2f), px(194.5f), px(40.2f), 1.15f);
+    g.drawLine(px(186.75f), px(40.2f), px(186.75f), px(42.0f), 1.15f);
+
+    drawLabel(g, "NL3 UNISON", {162.5f,  48.2f}, 1.95f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
+    drawLabel(g, "NL2 UNISON", {186.75f, 48.2f}, 1.95f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
+    drawLabel(g, "1-24 Voices",{186.75f, 61.0f}, 1.75f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 24.0f);
+
+    // Top-Center Slate labels
+    drawLabel(g, "PROGRAM / DATA", {317.8f, 27.5f}, 1.85f, col::amber, Face::archivoCond, juce::Justification::centred, 26.0f);
+    drawLabel(g, "FM Init", {215.6f, 56.5f}, 1.75f, col::inkShiftSlate, Face::archivoCond);
+
+    // === BOTTOM SOUND ENGINE FRAMES (FRONT Page) ===
+    // Left MORPH ASSIGN column
+    drawLabel(g, "MORPH",  {18.8f, 70.0f}, 2.15f, col::amber, Face::michroma);
+    drawLabel(g, "ASSIGN", {18.8f, 73.2f}, 1.9f,  col::amber, Face::michroma);
+    const auto morphBox = rectMm(7.5f, 75.5f, 22.8f, 54.0f);
+    g.setColour(col::moduleGrey);
+    g.fillRoundedRectangle(morphBox, px(2.0f));
+    g.setColour(col::amber);
+    g.drawRoundedRectangle(morphBox, px(2.0f), px(0.55f));
+    drawLabel(g, "Velocity", {18.8f, 77.6f}, 1.72f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Clear",    {18.8f, 85.4f}, 1.48f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "Keyboard", {18.8f, 90.8f}, 1.72f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Clear",    {18.8f, 98.6f}, 1.48f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "A.Touch",  {18.8f, 104.0f}, 1.72f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Clear",    {18.8f, 111.8f}, 1.48f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "Wheel",    {18.8f, 117.2f}, 1.72f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Clear",    {18.8f, 125.0f}, 1.48f, col::inkShiftGrey, Face::archivoCond);
+
+    drawLabel(g, "Monitor/Mute", {18.8f, 131.6f}, 1.65f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
+    drawLabel(g, "Paste",        {18.8f, 141.0f}, 1.65f, col::inkShiftSlate, Face::archivoCond);
+    drawLabel(g, "SHIFT",        {18.5f, 152.5f}, 2.25f, col::inkWhite, Face::michroma);
+
+    // Column 1: LFO 1, LFO 2, MOD ENV
+    drawModuleFrame(g, {33.2f,  68.2f, 123.2f, 36.2f}, "LFO 1", 21.0f);
+    drawModuleFrame(g, {33.2f, 105.0f, 123.2f, 35.6f}, "LFO 2", 21.0f);
+    drawModuleFrame(g, {33.2f, 141.2f, 123.2f, 35.4f}, "MOD ENV", 28.0f);
+
+    // LFO 1 & 2 icons and Dest labels (shifted +1.6 mm down so 1/2 LEDs sit completely clear above SHAPE!)
+    for (int l = 0; l < 2; ++l) {
+        const float wy = (l == 0) ? 84.8f : 121.0f;
+        drawLfoWaveIcons(g, {82.2f, wy});
+        drawLabel(g, "Env", {79.6f, wy + 15.2f}, 1.68f, col::inkShiftGrey, Face::archivoCond);
+        drawLabel(g, "KBS", {85.1f, wy + 15.2f}, 1.68f, col::inkShiftGrey, Face::archivoCond);
+
+        drawLabel(g, "1", {102.2f, wy - 12.2f}, 1.6f, col::inkWhite, Face::archivoCond);
+        drawLabel(g, "2", {106.8f, wy - 12.2f}, 1.6f, col::inkWhite, Face::archivoCond);
+        drawLabel(g, "OSC",    {106.2f, wy + 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 11.0f);
+        drawLabel(g, "FILTER", {106.2f, wy},        1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 11.0f);
+        drawLabel(g, "SHAPE",  {106.2f, wy - 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 11.0f);
+        drawLabel(g, "OSCMOD", {114.8f, wy - 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+        drawLabel(g, l == 0 ? "OSCMIX" : "RES", {114.8f, wy}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+        drawLabel(g, l == 0 ? "AMP" : "PAN",    {114.8f, wy + 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+        drawLabel(g, "Mono", {111.5f, wy + 15.2f}, 1.55f, col::inkShiftGrey, Face::archivoCond);
+    }
+
+    // MOD ENV Dest labels
+    {
+        const float wy = 156.8f;
+        drawLabel(g, "1", {102.2f, wy - 12.2f}, 1.6f, col::inkWhite, Face::archivoCond);
+        drawLabel(g, "2", {106.8f, wy - 12.2f}, 1.6f, col::inkWhite, Face::archivoCond);
+        drawLabel(g, "OSC",    {106.2f, wy + 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 11.0f);
+        drawLabel(g, "FILTER", {106.2f, wy},        1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 11.0f);
+        drawLabel(g, "SHAPE",  {106.2f, wy - 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 11.0f);
+        drawLabel(g, "OSCMOD", {114.8f, wy - 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+        drawLabel(g, "OSCMIX", {114.8f, wy},        1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+        drawLabel(g, "LFO1",   {114.8f, wy + 3.0f}, 1.55f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 12.0f);
+        drawLabel(g, "Repeat", {111.5f, wy + 15.2f}, 1.55f, col::inkShiftGrey, Face::archivoCond);
+        drawExpAttackIcon(g, {51.5f, 172.0f}, col::inkShiftGrey);
+    }
+
+    // Column 2: OSC 1 / OSC 2 / Osc Mod / Osc Mix (zero collar/bar overlap!)
+    drawModuleFrame(g, {158.0f, 68.2f, 95.1f, 108.4f}, "OSC 1", 21.0f);
+    g.setColour(col::amber);
+    g.fillRect(rectMm(188.0f, 68.2f, 0.75f, 78.8f));
+    drawAmberSubBar(g, {188.5f, 68.6f, 22.0f, 4.4f}, "OSC 2");
+    drawAmberSubBar(g, {159.0f, 146.1f, 62.0f, 3.2f}, "Osc Mod");
+    drawAmberSubBar(g, {222.2f, 146.1f, 30.0f, 3.2f}, "Osc Mix");
+    g.setColour(col::amber);
+    g.fillRect(rectMm(221.4f, 146.1f, 0.75f, 30.3f));
+
+    drawOscWaveIcons(g, {173.2f, 83.2f});
+    drawOscWaveIcons(g, {240.0f, 83.2f});
+    drawLabel(g, "Sync", {168.5f, 100.0f}, 1.65f, col::inkShiftGrey, Face::archivoCond);
+    drawDarkPill(g, {179.0f, 100.0f}, 8.0f, 3.4f, "FM");
+    drawDarkPill(g, {173.2f, 138.8f}, 13.0f, 3.4f, "FM Amt");
+
+    drawLabel(g, "Sync", {235.2f, 100.0f}, 1.65f, col::inkShiftGrey, Face::archivoCond);
+    drawDarkPill(g, {245.5f, 100.0f}, 8.0f, 3.4f, "FM");
+    drawDarkPill(g, {238.5f, 138.8f}, 13.0f, 3.4f, "FM Amt");
+
+    drawLabel(g, "Partial", {195.2f, 78.6f}, 1.65f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "KBT Off", {195.2f, 89.2f}, 1.55f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "Pitch",   {214.7f, 75.2f}, 1.8f,  col::inkWhite, Face::archivoBold);
+    drawDarkPill(g, {209.2f, 90.6f}, 10.6f, 3.0f, "Carrier");
+    drawDarkPill(g, {220.4f, 90.6f}, 11.4f, 3.0f, "Modulat");
+    drawNoiseFilterIcons(g, {206.0f, 130.0f});
+
+    // Osc Mod 2x3 Mode labels
+    {
+        const float my = 162.2f;
+        drawLabel(g, "DM",   {206.8f, my + 3.0f}, 1.6f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 9.0f);
+        drawLabel(g, "DIST", {206.8f, my},        1.6f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 9.0f);
+        drawLabel(g, "FILT", {206.8f, my - 3.0f}, 1.6f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 9.0f);
+        drawLabel(g, "FM",   {215.6f, my - 3.0f}, 1.6f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 9.0f);
+        drawLabel(g, "DFM",  {215.6f, my},        1.6f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 9.0f);
+        drawLabel(g, "RM",   {215.6f, my + 3.0f}, 1.6f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 9.0f);
+    }
+    drawLabel(g, "Osc1", {226.8f, 169.9f}, 1.68f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "Osc2", {248.0f, 169.9f}, 1.68f, col::inkWhite, Face::archivoCond);
+
+    // Column 3: AMP ENV, OUTPUT, FILTER
+    drawModuleFrame(g, {255.1f,  68.2f, 131.5f, 35.6f}, "AMP ENV", 27.0f);
+    drawModuleFrame(g, {390.5f,  68.2f,  42.5f, 35.6f}, "OUTPUT", 25.0f);
+    drawModuleFrame(g, {255.1f, 105.0f, 177.9f, 71.6f}, "FILTER", 24.0f);
+
+    drawAdsrIcon(g, {321.0f, 71.0f}, false);
+    drawExpAttackIcon(g, {273.5f, 100.0f}, col::inkShiftGrey);
+    drawAdsrIcon(g, {321.0f, 107.8f}, false);
+    drawExpAttackIcon(g, {273.5f, 136.4f}, col::inkShiftGrey);
+    drawAdsrIcon(g, {414.5f, 136.4f}, true);
+    drawLabel(g, "Velocity", {391.5f, 113.0f}, 1.7f, col::inkWhite, Face::archivoCond);
+
+    // Filter Row 2 sub-headers & labels
+    drawFilterCutoffIcon(g, {260.0f, 147.2f});
+    drawFilterResIcon(g,    {328.5f, 147.2f});
+    drawAmberSubBar(g, {289.5f, 142.0f, 35.5f, 4.0f}, "Single Filter");
+    drawAmberSubBar(g, {376.5f, 142.0f, 54.0f, 4.0f}, "Multi Filter");
+    drawLabel(g, "24dB", {297.6f, 151.0f}, 1.5f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "12dB", {297.6f, 155.2f}, 1.5f, col::inkWhite, Face::archivoCond);
+    drawLabel(g, "6dB",  {297.6f, 159.4f}, 1.5f, col::inkWhite, Face::archivoCond);
+
+    // Single Filter 2x3 labels
+    {
+        const float fy = 155.2f;
+        drawLabel(g, "LP",      {310.2f, fy + 3.0f}, 1.5f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 8.0f);
+        drawLabel(g, "HP",      {310.2f, fy},        1.5f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 8.0f);
+        drawLabel(g, "BP",      {310.2f, fy - 3.0f}, 1.5f, col::inkWhite, Face::archivoCond, juce::Justification::centredRight, 8.0f);
+        drawLabel(g, "BR",      {318.8f, fy - 3.0f}, 1.62f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 10.0f);
+        drawLabel(g, "CLASSIC", {318.8f, fy},        1.58f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 13.0f);
+        drawLabel(g, "DIST LP", {318.8f, fy + 3.0f}, 1.58f, col::inkWhite, Face::archivoCond, juce::Justification::centredLeft, 13.0f);
+    }
+
+    drawLabel(g, "KBT",     {364.2f, 148.5f}, 1.8f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "Osc2Byp", {364.2f, 169.8f}, 1.5f, col::inkShiftGrey, Face::archivoCond);
+    drawLabel(g, "Noise3",  {364.2f, 172.8f}, 1.5f, col::inkShiftGrey, Face::archivoCond);
+
+    drawMultiFilterIcons(g, {418.0f, 155.2f});
+    drawLabel(g, "Filt.Env", {418.0f, 173.4f}, 1.6f, col::inkShiftGrey, Face::archivoCond);
+
+    // Draw all 26 encoder radial scales & primary/shift labels onto static cache
+    for (const auto &enc : encoders_) {
+        drawEncoderScaleMarks(g, enc.centerMm, enc.scale, enc.radiusScale);
+        const float lblY = enc.centerMm.y + (10.5f * enc.radiusScale);
+        const float shiftY = enc.centerMm.y + (enc.radiusScale < 0.95f ? 12.2f : 13.3f);
+        drawLabel(g, enc.label, {enc.centerMm.x, lblY}, 1.85f, col::inkWhite, Face::archivoBold);
+        if (enc.shiftLabel[0] != '\0') {
+            drawLabel(g, enc.shiftLabel, {enc.centerMm.x + (enc.hasShiftLed ? 2.2f : 0.0f), shiftY},
+                      1.68f, col::inkShiftGrey, Face::archivoCond);
+        }
+    }
 }
 
 void OpenAmNl3Editor::paint(juce::Graphics &g)
 {
-    g.fillAll(juce::Colour(0xffc61e2b));
-    g.setColour(juce::Colours::white);
-    g.drawText("OpenAM-NL3 - " + proc_.getCurrentProgramDisplayName(), getLocalBounds(), juce::Justification::centred);
+    const float panelScale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+    const float physScale = static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor());
+    ensureStaticCache(physScale);
+
+    // Draw cached static faceplate cleanly mapped to current window bounds
+    g.drawImage(bgCache_, getLocalBounds().toFloat());
+
+    // Switch into logical 1840x768 coordinate space for all dynamic hardware renderers
+    juce::Graphics::ScopedSaveState ss(g);
+    g.addTransform(juce::AffineTransform::scale(panelScale));
+
+    paintDynamicTopBar(g);
+    if (uiPage_ == 0)
+        paintDynamicFrontBody(g);
+}
+
+void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g)
+{
+    using namespace nl3ui;
+    const auto tel = proc_.getTelemetry();
+
+    // 1. 6 Top-Row White-Pointer Performance Knobs
+    for (size_t i = 0; i < topKnobs_.size(); ++i) {
+        const auto &k = topKnobs_[i];
+        int pid = k.paramId;
+        // When NL2 UNISON is ON and NL3 UNISON is OFF, the top Detune knob smoothly displays NL2 Detune
+        if (i == 3 && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0
+            && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) == 0) {
+            pid = nl3::P_NL2_UNISON_DETUNE;
+        }
+        const auto info = nl3::getParamInfo(pid);
+        const int val = proc_.getEffectiveParamValue(pid);
+        const float norm = static_cast<float>(val - info.minVal) / static_cast<float>(std::max(1, info.maxVal - info.minVal));
+        const bool locked = proc_.midiCc.isLocked(proc_.paramIdAt(pid));
+        drawTopPointerKnob(g, k.centerMm, norm, k.masterWedge, static_cast<int>(i) == hoveredTopKnob_, locked);
+    }
+
+    // 2. Top-Left Status LEDs
+    const float midiLed = frozenSnapshot_ ? demoMidiIn_ : (tel.activeLogicalNotes > 0 ? 1.0f : 0.0f);
+    drawCircularLed(g, {42.0f, 26.5f}, false, midiLed);
+
+    // ACTIVE DEVICE 3 green LEDs
+    drawCircularLed(g, {22.0f, 47.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_PSTICK) ? 1.0f : 0.0f);
+    drawCircularLed(g, {22.0f, 52.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_SPEDAL) ? 1.0f : 0.0f);
+    drawCircularLed(g, {22.0f, 57.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_WHEEL) ? 1.0f : 0.0f);
+
+    // Octave Shift 5 green LEDs (-2..+2)
+    const int oct = proc_.getEffectiveParamValue(nl3::P_OCTAVE_SHIFT);
+    for (int i = 0; i < 5; ++i)
+        drawCircularLed(g, {40.3f + static_cast<float>(i) * 3.2f, 45.8f}, true, (oct == i) ? 1.0f : 0.0f);
+
+    // Performance Column LEDs
+    const int vibSrc = proc_.getEffectiveParamValue(nl3::P_VIB_SOURCE);
+    drawCircularLed(g, {60.2f, 41.5f}, false, vibSrc == 1 ? 1.0f : 0.0f);
+    drawCircularLed(g, {60.2f, 47.0f}, false, vibSrc == 2 ? 1.0f : 0.0f);
+
+    drawCircularLed(g, {81.4f, 41.5f}, false, proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) ? 1.0f : 0.0f);
+    drawCircularLed(g, {81.4f, 47.0f}, false, proc_.getEffectiveParamValue(nl3::P_ARP_RUN) ? 1.0f : 0.0f);
+
+    const bool chordOn = proc_.getEffectiveParamValue(nl3::P_CHORD_MEM) != 0 || tel.chordLearning || tel.stackLearning;
+    drawCircularLed(g, {104.0f, 24.5f}, false, chordOn ? 1.0f : 0.0f);
+    drawCircularLed(g, {104.0f, 45.4f}, false, proc_.getEffectiveParamValue(nl3::P_KB_HOLD) ? 1.0f : 0.0f);
+
+    const int glide = proc_.getEffectiveParamValue(nl3::P_GLIDE_MODE);
+    drawCircularLed(g, {119.8f, 41.5f}, false, glide == 1 ? 1.0f : 0.0f);
+    drawCircularLed(g, {119.8f, 47.0f}, false, glide == 2 ? 1.0f : 0.0f);
+
+    const bool mono = proc_.getEffectiveParamValue(nl3::P_MONO_MODE) != 0;
+    const int prio = proc_.getEffectiveParamValue(nl3::P_MONO_ALLOC);
+    drawCircularLed(g, {142.4f, 24.5f}, false, mono ? 1.0f : 0.0f);
+    drawCircularLed(g, {138.8f, 44.6f}, false, (mono && prio == 1) ? 1.0f : 0.0f);
+    drawCircularLed(g, {146.0f, 44.6f}, false, (mono && prio == 2) ? 1.0f : 0.0f);
+    drawCircularLed(g, {136.0f, 49.4f}, false, proc_.getEffectiveParamValue(nl3::P_LEGATO_MODE) ? 1.0f : 0.0f);
+
+    // Dual Unison Green LEDs (NL3 UNISON & NL2 UNISON, razor-symmetric under knobs)
+    drawCircularLed(g, {162.5f,  43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) ? 1.0f : 0.0f);
+    drawCircularLed(g, {186.75f, 43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) ? 1.0f : 0.0f);
+
+    // Compare LED + Page Switcher Green LEDs (positioned cleanly directly above FRONT / EDIT caps)
+    drawCircularLed(g, {296.5f, 49.6f}, false, proc_.isComparing() ? 1.0f : 0.0f);
+    drawCircularLed(g, {380.0f, 45.2f}, true, uiPage_ == 0 ? 1.0f : 0.0f);
+    drawCircularLed(g, {412.0f, 45.2f}, true, uiPage_ == 1 ? 1.0f : 0.0f);
+
+    // 3. 2x16 Backlit Green LCD & Large Dimpled Rotary Dial
+    juce::String l1, l2;
+    computeLcdLines(l1, l2);
+    drawGreenLcd(g, LCD_BEZEL_MM, l1, l2, hoveredLcd_);
+    drawRotaryDial(g, ROTARY_DIAL_MM, dialAngleRad_, hoveredDial_);
+
+    // 4. All Top-Bar Buttons (y < 65 mm)
+    for (size_t i = 0; i < buttons_.size(); ++i) {
+        const auto &b = buttons_[i];
+        if (b.centerMm.y >= 65.0f)
+            continue;
+        const bool activeHi = (b.actionId == ACT_PAGE_FRONT && uiPage_ == 0)
+                           || (b.actionId == ACT_PAGE_EDIT && uiPage_ == 1)
+                           || (b.actionId == ACT_COMPARE && proc_.isComparing());
+        drawSculptedButton(g, b.centerMm, b.style, static_cast<int>(i) == pressedBtn_,
+                           static_cast<int>(i) == hoveredBtn_, activeHi, b.capLabel);
+    }
+}
+
+void OpenAmNl3Editor::paintDynamicFrontBody(juce::Graphics &g)
+{
+    using namespace nl3ui;
+    const auto tel = proc_.getTelemetry();
+    const uint8_t mutes = proc_.getSectionMuteMask();
+
+    // 1. All 26 15-LED Ring Encoders (with live Wheel/AT Morph tracking & Morph Assign span!)
+    const nl3::Program snap = proc_.getCurrentProgramSnapshot();
+    nl3::MorphSources liveSrc;
+    liveSrc.wheel = tel.morphWheel;
+    liveSrc.atouch = tel.morphAtouch;
+    liveSrc.velocity = monitorMode_ ? tel.morphVelocity : 0.0;
+    liveSrc.keyboard = monitorMode_ ? tel.morphKeyboard : 0.0;
+    nl3::ResolvedMorphValues morphed;
+    morphed.evaluate(snap, liveSrc);
+
+    for (size_t i = 0; i < encoders_.size(); ++i) {
+        const auto &enc = encoders_[i];
+        const int basePid = resolveBaseEncoderParam(static_cast<int>(i));
+        const int activePid = resolveEncoderParam(static_cast<int>(i));
+        const auto bm = nl3::getParamInfo(basePid);
+        const double span = static_cast<double>(std::max(1, bm.maxVal - bm.minVal));
+        const int rawBase = proc_.getEffectiveParamValue(basePid);
+        const int scaledBase = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(rawBase - bm.minVal) * 127.0 / span)), 0, 127);
+        const double rawLive = morphed.slotVal[static_cast<size_t>(enc.morphSlot)];
+        const int scaledLive = std::clamp(
+            static_cast<int>(std::lround((rawLive - static_cast<double>(bm.minVal)) * 127.0 / span)), 0, 127);
+
+        RingState st;
+        st.baseVal = scaledBase;
+        st.liveVal = scaledLive;
+        st.morphAssign = (morphAssignGrp_ >= 0);
+        if (morphAssignGrp_ >= 0) {
+            const int rawDelta = proc_.getEffectiveParamValue(nl3::morphParamId(morphAssignGrp_, enc.morphSlot));
+            st.morphDelta = static_cast<int>(std::lround(static_cast<double>(rawDelta) * 127.0 / span));
+        }
+        st.hovered = (static_cast<int>(i) == hoveredEnc_);
+        st.locked = proc_.midiCc.isLocked(proc_.paramIdAt(activePid));
+        drawLedRingEncoder(g, enc.centerMm, enc.colorClass, st, enc.radiusScale);
+
+        if (enc.hasShiftLed && enc.shiftBoolParam >= 0) {
+            const bool lit = proc_.getEffectiveParamValue(enc.shiftBoolParam) != 0;
+            const float ledY = enc.centerMm.y + (enc.radiusScale < 0.95f ? 12.2f : 13.3f);
+            drawCircularLed(g, {enc.centerMm.x - 5.2f, ledY}, false, lit ? 1.0f : 0.0f);
+        }
+    }
+
+    // 2. MORPH ASSIGN 4 Green LEDs (lit if any slot in group != 0 or actively assigning!)
+    static constexpr int MORPH_BTNS[4] = {nl3::MORPH_VELOCITY, nl3::MORPH_KEYBOARD, nl3::MORPH_ATOUCH, nl3::MORPH_WHEEL};
+    static constexpr float MORPH_Y[4] = {81.6f, 94.8f, 108.0f, 121.2f};
+    for (int m = 0; m < 4; ++m) {
+        const int grp = MORPH_BTNS[m];
+        bool hasAny = (morphAssignGrp_ == grp);
+        for (int s = 0; s < nl3::N_MORPH_SLOTS && !hasAny; ++s) {
+            if (proc_.getEffectiveParamValue(nl3::morphParamId(grp, s)) != 0)
+                hasAny = true;
+        }
+        drawCircularLed(g, {12.0f, MORPH_Y[m]}, true, hasAny ? 1.0f : 0.0f);
+    }
+
+    // 3. Live Green LFO 1 / LFO 2 / Mod Env Activity LEDs
+    const float l1Pulse = frozenSnapshot_ ? demoLfo1_ : (0.5f + 0.5f * std::sin(liveLfoPhase1_));
+    const float l2Pulse = frozenSnapshot_ ? demoLfo2_ : (0.5f + 0.5f * std::sin(liveLfoPhase2_));
+    const float mePulse = frozenSnapshot_ ? demoModEnv_ : (tel.activeLogicalNotes > 0 ? 0.85f : 0.0f);
+    drawCircularLed(g, {63.2f,  74.4f}, true, l1Pulse);
+    drawCircularLed(g, {63.2f, 110.6f}, true, l2Pulse);
+    drawCircularLed(g, {66.3f, 146.8f}, true, mePulse);
+
+    // 4. All 2x3 Green Triangular Selector Windows & Destination 1/2 LEDs (zero overlap with SHAPE!)
+    // LFO 1
+    draw2x3ArrowWindow(g, {82.2f,  84.8f}, proc_.getEffectiveParamValue(nl3::P_LFO1_WAVE));
+    const int l1kbs = proc_.getEffectiveParamValue(nl3::P_LFO1_ENV_KBS);
+    drawCircularLed(g, {75.5f, 100.0f}, false, l1kbs == 1 ? 1.0f : 0.0f);
+    drawCircularLed(g, {89.0f, 100.0f}, false, l1kbs == 2 ? 1.0f : 0.0f);
+
+    const int l1d = proc_.getEffectiveParamValue(nl3::P_LFO1_DEST);
+    const int l1Win = (l1d < 9) ? (l1d / 3) : (l1d - 6);
+    draw2x3ArrowWindow(g, {110.5f, 84.8f}, l1Win, (mutes & nl3::MUTE_LFO1) != 0);
+    drawCircularLed(g, {102.2f, 75.4f}, true, (l1d < 9 && (l1d % 3 == 0 || l1d % 3 == 2)) ? 1.0f : 0.0f);
+    drawCircularLed(g, {106.8f, 75.4f}, true, (l1d < 9 && (l1d % 3 == 1 || l1d % 3 == 2)) ? 1.0f : 0.0f);
+    drawCircularLed(g, {104.2f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_LFO1_MONO) ? 1.0f : 0.0f);
+
+    // LFO 2
+    draw2x3ArrowWindow(g, {82.2f, 121.0f}, proc_.getEffectiveParamValue(nl3::P_LFO2_WAVE));
+    const int l2kbs = proc_.getEffectiveParamValue(nl3::P_LFO2_ENV_KBS);
+    drawCircularLed(g, {75.5f, 136.2f}, false, l2kbs == 1 ? 1.0f : 0.0f);
+    drawCircularLed(g, {89.0f, 136.2f}, false, l2kbs == 2 ? 1.0f : 0.0f);
+
+    const int l2d = proc_.getEffectiveParamValue(nl3::P_LFO2_DEST);
+    const int l2Win = (l2d < 9) ? (l2d / 3) : (l2d - 6);
+    draw2x3ArrowWindow(g, {110.5f, 121.0f}, l2Win, (mutes & nl3::MUTE_LFO2) != 0);
+    drawCircularLed(g, {102.2f, 111.6f}, true, (l2d < 9 && (l2d % 3 == 0 || l2d % 3 == 2)) ? 1.0f : 0.0f);
+    drawCircularLed(g, {106.8f, 111.6f}, true, (l2d < 9 && (l2d % 3 == 1 || l2d % 3 == 2)) ? 1.0f : 0.0f);
+    drawCircularLed(g, {104.2f, 136.2f}, false, proc_.getEffectiveParamValue(nl3::P_LFO2_MONO) ? 1.0f : 0.0f);
+
+    // MOD ENV
+    const int md = proc_.getEffectiveParamValue(nl3::P_MENV_DEST);
+    const int mWin = (md < 9) ? (md / 3) : (md - 6);
+    draw2x3ArrowWindow(g, {110.5f, 156.8f}, mWin, (mutes & nl3::MUTE_MENV) != 0);
+    drawCircularLed(g, {102.2f, 147.4f}, true, (md < 9 && (md % 3 == 0 || md % 3 == 2)) ? 1.0f : 0.0f);
+    drawCircularLed(g, {106.8f, 147.4f}, true, (md < 9 && (md % 3 == 1 || md % 3 == 2)) ? 1.0f : 0.0f);
+    drawCircularLed(g, {103.8f, 172.0f}, false, proc_.getEffectiveParamValue(nl3::P_MENV_REPEAT) ? 1.0f : 0.0f);
+
+    // OSC 1 & OSC 2
+    draw2x3ArrowWindow(g, {173.2f, 83.2f}, proc_.getEffectiveParamValue(nl3::P_OSC1_WAVE), (mutes & nl3::MUTE_OSC1) != 0);
+    drawCircularLed(g, {162.8f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_OSC1_SYNC) ? 1.0f : 0.0f);
+
+    drawCircularLed(g, {195.2f, 75.2f}, true,  proc_.getEffectiveParamValue(nl3::P_OSC2_PARTIAL) ? 1.0f : 0.0f);
+    drawCircularLed(g, {195.2f, 93.2f}, false, proc_.getEffectiveParamValue(nl3::P_OSC2_KBT_OFF) ? 1.0f : 0.0f);
+    draw2x3ArrowWindow(g, {240.0f, 83.2f}, proc_.getEffectiveParamValue(nl3::P_OSC2_WAVE), (mutes & nl3::MUTE_OSC2) != 0);
+    drawCircularLed(g, {229.6f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_OSC2_SYNC) ? 1.0f : 0.0f);
+
+    // 3-Digit Ruby-Red 7-Segment Pitch LED
+    juce::String pitchStr;
+    formatPitch7Seg(pitchStr);
+    drawPitch7Seg(g, PITCH_7SEG_MM, pitchStr);
+
+    // Osc Mod 2x3 Window
+    draw2x3ArrowWindow(g, {211.2f, 162.2f}, proc_.getEffectiveParamValue(nl3::P_OSCMOD_TYPE), (mutes & nl3::MUTE_OSCMOD) != 0);
+
+    // Filter Section LEDs & 2x3 Windows
+    drawCircularLed(g, {391.5f, 116.8f}, true, proc_.getEffectiveParamValue(nl3::P_FENV_VEL) ? 1.0f : 0.0f);
+
+    const bool multiMode = proc_.getEffectiveParamValue(nl3::P_FILT_MODE) != 0;
+    const int slope = proc_.getEffectiveParamValue(nl3::P_FILT1_SLOPE);
+    const bool filtMuted = (mutes & nl3::MUTE_FILTER) != 0;
+    drawCircularLed(g, {291.2f, 151.0f}, false, (!multiMode && slope == 2) ? 1.0f : 0.0f);
+    drawCircularLed(g, {291.2f, 155.2f}, false, (!multiMode && slope == 1) ? 1.0f : 0.0f);
+    drawCircularLed(g, {291.2f, 159.4f}, false, (!multiMode && slope == 0) ? 1.0f : 0.0f);
+    draw2x3ArrowWindow(g, {314.5f, 155.2f}, multiMode ? -1 : proc_.getEffectiveParamValue(nl3::P_FILT1_TYPE), filtMuted);
+
+    drawCircularLed(g, {364.2f, 152.0f}, true,  proc_.getEffectiveParamValue(nl3::P_FILT1_KBT) ? 1.0f : 0.0f);
+    drawCircularLed(g, {364.2f, 165.4f}, false, proc_.getEffectiveParamValue(nl3::P_FILT_BYPASS) ? 1.0f : 0.0f);
+
+    draw2x3ArrowWindow(g, {418.0f, 155.2f}, multiMode ? proc_.getEffectiveParamValue(nl3::P_FILT2_TYPE) : -1, filtMuted);
+    drawCircularLed(g, {409.2f, 173.4f}, false, proc_.getEffectiveParamValue(nl3::P_FILT2_ENV) ? 1.0f : 0.0f);
+
+    // 5. All Bottom FRONT Buttons (y >= 65 mm)
+    for (size_t i = 0; i < buttons_.size(); ++i) {
+        const auto &b = buttons_[i];
+        if (b.centerMm.y < 65.0f)
+            continue;
+        const bool activeHi = (b.actionId == ACT_SHIFT && shiftLatched_)
+                           || (b.actionId == ACT_MONITOR && monitorMode_)
+                           || (b.actionId == ACT_MORPH_VEL && morphAssignGrp_ == nl3::MORPH_VELOCITY)
+                           || (b.actionId == ACT_MORPH_KBD && morphAssignGrp_ == nl3::MORPH_KEYBOARD)
+                           || (b.actionId == ACT_MORPH_AT  && morphAssignGrp_ == nl3::MORPH_ATOUCH)
+                           || (b.actionId == ACT_MORPH_WHL && morphAssignGrp_ == nl3::MORPH_WHEEL);
+        drawSculptedButton(g, b.centerMm, b.style, static_cast<int>(i) == pressedBtn_,
+                           static_cast<int>(i) == hoveredBtn_, activeHi, b.capLabel);
+    }
+}
+
+void OpenAmNl3Editor::timerCallback()
+{
+    if (frozenSnapshot_)
+        return;
+
+    // Advance subtle visual pulse indicators for LFO 1 & LFO 2 LEDs
+    const double hz1 = std::min(12.0, nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO1_RATE)));
+    const double hz2 = std::min(12.0, nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO2_RATE)));
+    liveLfoPhase1_ = std::fmod(liveLfoPhase1_ + static_cast<float>(hz1 * 6.2831853 / 30.0), 6.2831853f);
+    liveLfoPhase2_ = std::fmod(liveLfoPhase2_ + static_cast<float>(hz2 * 6.2831853 / 30.0), 6.2831853f);
+
+    if (lcdTempTicks_ > 0)
+        --lcdTempTicks_;
+
+    repaint();
+    if (uiPage_ == 1)
+        editViews_.refreshFromProcessor();
+}
+
+juce::Point<float> OpenAmNl3Editor::panelPosFromEvent(const juce::MouseEvent &e) const noexcept
+{
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+    const float pxX = e.position.x / std::max(0.1f, scale);
+    const float pxY = e.position.y / std::max(0.1f, scale);
+    return {pxX / nl3ui::MM, pxY / nl3ui::MM};
+}
+
+int OpenAmNl3Editor::resolveBaseEncoderParam(int encIdx) const noexcept
+{
+    if (encIdx < 0 || encIdx >= static_cast<int>(encoders_.size()))
+        return -1;
+    const auto &enc = encoders_[static_cast<size_t>(encIdx)];
+    const int active = nl3::resolveActiveMorphTarget(
+        enc.morphSlot,
+        proc_.getEffectiveParamValue(nl3::P_OSC1_WAVE),
+        proc_.getEffectiveParamValue(nl3::P_OSC1_SYNC),
+        proc_.getEffectiveParamValue(nl3::P_OSC2_WAVE),
+        proc_.getEffectiveParamValue(nl3::P_OSC2_SYNC),
+        proc_.getEffectiveParamValue(nl3::P_FILT_MODE),
+        proc_.getEffectiveParamValue(nl3::P_FILT1_TYPE));
+
+    // When Clock Sync is ON for LFO 1 or LFO 2, turning Rate edits the Sync Divisor (Manual p. 43)
+    if (enc.morphSlot == nl3::MS_LFO1_RATE && proc_.getEffectiveParamValue(nl3::P_LFO1_SYNC) != 0)
+        return nl3::P_LFO1_SYNC_DIV;
+    if (enc.morphSlot == nl3::MS_LFO2_RATE && proc_.getEffectiveParamValue(nl3::P_LFO2_SYNC) != 0)
+        return nl3::P_LFO2_SYNC_DIV;
+    return active;
+}
+
+int OpenAmNl3Editor::resolveEncoderParam(int encIdx) const noexcept
+{
+    if (encIdx < 0 || encIdx >= static_cast<int>(encoders_.size()))
+        return -1;
+    if (morphAssignGrp_ >= 0)
+        return nl3::morphParamId(morphAssignGrp_, encoders_[static_cast<size_t>(encIdx)].morphSlot);
+    return resolveBaseEncoderParam(encIdx);
+}
+
+int OpenAmNl3Editor::hitEncoder(juce::Point<float> mm) const noexcept
+{
+    if (uiPage_ != 0)
+        return -1;
+    for (size_t i = 0; i < encoders_.size(); ++i) {
+        if (mm.getDistanceFrom(encoders_[i].centerMm) <= 12.2f)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int OpenAmNl3Editor::hitTopKnob(juce::Point<float> mm) const noexcept
+{
+    for (size_t i = 0; i < topKnobs_.size(); ++i) {
+        if (mm.getDistanceFrom(topKnobs_[i].centerMm) <= 7.0f)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int OpenAmNl3Editor::hitButton(juce::Point<float> mm) const noexcept
+{
+    for (size_t i = 0; i < buttons_.size(); ++i) {
+        if (uiPage_ != 0 && buttons_[i].centerMm.y >= 65.0f)
+            continue;
+        if (nl3ui::buttonBoundsMm(buttons_[i].centerMm, buttons_[i].style).expanded(1.2f).contains(mm))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+bool OpenAmNl3Editor::hitLcd(juce::Point<float> mm) const noexcept { return LCD_BEZEL_MM.contains(mm); }
+bool OpenAmNl3Editor::hitRotaryDial(juce::Point<float> mm) const noexcept { return mm.getDistanceFrom(ROTARY_DIAL_MM) <= 11.4f; }
+
+void OpenAmNl3Editor::mouseMove(const juce::MouseEvent &e)
+{
+    const auto mm = panelPosFromEvent(e);
+    const int he = hitEncoder(mm);
+    const int hk = hitTopKnob(mm);
+    const int hb = hitButton(mm);
+    const bool hl = hitLcd(mm);
+    const bool hd = hitRotaryDial(mm);
+    if (he != hoveredEnc_ || hk != hoveredTopKnob_ || hb != hoveredBtn_ || hl != hoveredLcd_ || hd != hoveredDial_) {
+        hoveredEnc_ = he;
+        hoveredTopKnob_ = hk;
+        hoveredBtn_ = hb;
+        hoveredLcd_ = hl;
+        hoveredDial_ = hd;
+
+        juce::String tip;
+        if (tooltipsEnabled_) {
+            if (he >= 0) tip = nl3ui::tooltipForParam(resolveEncoderParam(he));
+            if (hk >= 0) tip = nl3ui::tooltipForParam(topKnobs_[static_cast<size_t>(hk)].paramId);
+            if (hb >= 0) tip = buttons_[static_cast<size_t>(hb)].tooltip;
+            if (hl) tip = "2x16 Program LCD — click to browse all banks & categories, scroll wheel to step";
+            if (hd) tip = "Program / Data Rotary Dial — drag or scroll to step programs, click to browse";
+        }
+        setTooltip(tip);
+        repaint();
+    }
+}
+
+void OpenAmNl3Editor::mouseExit(const juce::MouseEvent &)
+{
+    hoveredEnc_ = -1;
+    hoveredTopKnob_ = -1;
+    hoveredBtn_ = -1;
+    hoveredLcd_ = false;
+    hoveredDial_ = false;
+    repaint();
+}
+
+void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
+{
+    const auto mm = panelPosFromEvent(e);
+    const int he = hitEncoder(mm);
+    const int hk = hitTopKnob(mm);
+    const int hb = hitButton(mm);
+
+    // Unified Right-click OR Alt-click -> Lock Param / CC Assignment / Value (guarded against drag/toggle!)
+    if (e.mods.isPopupMenu() || e.mods.isAltDown()) {
+        if (he >= 0) {
+            const int pid = resolveEncoderParam(he);
+            if (pid >= 0) proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this);
+            return;
+        }
+        if (hk >= 0) {
+            int pid = topKnobs_[static_cast<size_t>(hk)].paramId;
+            if (hk == 3) {
+                proc_.midiCc.showMenu(std::vector<juce::String>{proc_.paramIdAt(nl3::P_NL3_UNISON_DETUNE),
+                                                                proc_.paramIdAt(nl3::P_NL2_UNISON_DETUNE)}, *this);
+                return;
+            }
+            if (pid == nl3::P_ARP_RATE && proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) != 0)
+                pid = nl3::P_ARP_SYNC_DIV;
+            proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this);
+            return;
+        }
+        if (hb >= 0 && buttons_[static_cast<size_t>(hb)].primaryParamId >= 0) {
+            proc_.midiCc.showMenu(proc_.paramIdAt(buttons_[static_cast<size_t>(hb)].primaryParamId), *this);
+            return;
+        }
+        return;
+    }
+
+    const bool shiftHeld = shiftLatched_ || e.mods.isShiftDown();
+
+    if (hitLcd(mm)) {
+        showProgramBrowserMenu();
+        return;
+    }
+
+    if (hitRotaryDial(mm)) {
+        dragKind_ = DragKind::RotaryDial;
+        dragStartY_ = e.position.y;
+        dragStartVal_ = proc_.getCurrentSlotIndex();
+        return;
+    }
+
+    if (hb >= 0) {
+        pressedBtn_ = hb;
+        const auto &b = buttons_[static_cast<size_t>(hb)];
+        // Shift + Octave Up -> authentic Rack 3 Note Trig (C4 while held!)
+        if (b.actionId == ACT_OCT_UP && shiftHeld) {
+            auditionNoteHeld_ = true;
+            proc_.triggerAuditionNote(true, 60);
+            showTransientLcd("Note Trig", "C4 (MIDI 60)");
+            repaint();
+            return;
+        }
+        handleButtonClick(b, shiftHeld);
+        if (b.actionId != ACT_SHIFT && shiftLatched_)
+            shiftLatched_ = false;
+        repaint();
+        return;
+    }
+
+    if (he >= 0) {
+        const auto &enc = encoders_[static_cast<size_t>(he)];
+        // Shift+click on encoder toggles its documented dark-blue Shift function!
+        if (shiftHeld && enc.shiftBoolParam >= 0) {
+            const int next = proc_.getEffectiveParamValue(enc.shiftBoolParam) != 0 ? 0 : 1;
+            proc_.setParamFromUi(enc.shiftBoolParam, next);
+            const auto snap = proc_.getCurrentProgramSnapshot();
+            showTransientLcd(nl3::paramDisplayName(enc.shiftBoolParam),
+                             nl3::formatParamValue(enc.shiftBoolParam, next, &snap));
+            shiftLatched_ = false;
+            repaint();
+            return;
+        }
+        const int pid = resolveEncoderParam(he);
+        if (monitorMode_) {
+            // Monitor/Copy mode: inspect value and copy into knob clipboard without modifying!
+            const int cur = proc_.getEffectiveParamValue(pid);
+            copiedKnobVal_ = cur;
+            const auto snap = proc_.getCurrentProgramSnapshot();
+            showTransientLcd(nl3::paramDisplayName(pid), "Mon: " + nl3::formatParamValue(pid, cur, &snap));
+            return;
+        }
+        dragKind_ = DragKind::Encoder;
+        dragIdx_ = he;
+        dragParamId_ = pid;
+        dragStartY_ = e.position.y;
+        dragStartVal_ = proc_.getEffectiveParamValue(pid);
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(pid))) {
+            param->beginChangeGesture();
+            gestureOpen_ = true;
+        }
+        return;
+    }
+
+    if (hk >= 0) {
+        const auto &k = topKnobs_[static_cast<size_t>(hk)];
+        if (shiftHeld && k.shiftToggleParam >= 0) {
+            const int next = proc_.getEffectiveParamValue(k.shiftToggleParam) != 0 ? 0 : 1;
+            proc_.setParamFromUi(k.shiftToggleParam, next);
+            showTransientLcd(nl3::paramDisplayName(k.shiftToggleParam), next ? "On" : "Off");
+            shiftLatched_ = false;
+            repaint();
+            return;
+        }
+        int pid = k.paramId;
+        if (pid == nl3::P_ARP_RATE && proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) != 0)
+            pid = nl3::P_ARP_SYNC_DIV;
+        if (hk == 3 && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0
+            && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) == 0) {
+            pid = nl3::P_NL2_UNISON_DETUNE;
+        }
+        dragKind_ = DragKind::TopKnob;
+        dragIdx_ = hk;
+        dragParamId_ = pid;
+        dragStartY_ = e.position.y;
+        dragStartVal_ = proc_.getEffectiveParamValue(pid);
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(pid))) {
+            param->beginChangeGesture();
+            gestureOpen_ = true;
+        }
+    }
+}
+
+void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
+{
+    if (dragKind_ == DragKind::None)
+        return;
+
+    if (dragKind_ == DragKind::RotaryDial) {
+        const int steps = static_cast<int>(std::lround((dragStartY_ - e.position.y) / 14.0f));
+        const int bank = proc_.getCurrentBankIndex();
+        const int n = std::max(1, proc_.getBankSize(bank));
+        int next = (dragStartVal_ + steps) % n;
+        if (next < 0) next += n;
+        if (next != proc_.getCurrentSlotIndex()) {
+            proc_.selectBankAndSlot(bank, next);
+            dialAngleRad_ += (steps > 0 ? 0.35f : -0.35f);
+            repaint();
+        }
+        return;
+    }
+
+    if (dragParamId_ < 0)
+        return;
+    const auto info = nl3::getParamInfo(dragParamId_);
+    const float span = static_cast<float>(std::max(1, info.maxVal - info.minVal));
+    const float sens = e.mods.isCommandDown() ? 0.25f : 1.0f;
+    const float dy = (dragStartY_ - e.position.y) * sens;
+    const int delta = static_cast<int>(std::lround((dy / 160.0f) * span));
+    const int next = std::clamp(dragStartVal_ + delta, info.minVal, info.maxVal);
+
+    if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_))) {
+        proc_.midiCc.clearOverride(proc_.paramIdAt(dragParamId_));
+        param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(next)));
+    }
+    // Keep top Detune knob updating NL2 Detune as well when both NL3 & NL2 Unison are active
+    if (dragKind_ == DragKind::TopKnob && dragIdx_ == 3
+        && proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0
+        && dragParamId_ == nl3::P_NL3_UNISON_DETUNE) {
+        proc_.setParamFromUi(nl3::P_NL2_UNISON_DETUNE, next);
+    }
+
+    const auto snap = proc_.getCurrentProgramSnapshot();
+    juce::String l1 = nl3::paramDisplayName(dragParamId_);
+    juce::String l2 = nl3::formatParamValue(dragParamId_, next, &snap);
+
+    // Authentic hardware LFO & Multi-Filter ratio readouts on LCD (Manual p. 135)
+    if (dragParamId_ == nl3::P_LFO1_RATE || dragParamId_ == nl3::P_LFO2_RATE) {
+        const double r1 = nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO1_RATE));
+        const double r2 = nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO2_RATE));
+        const double ratio = (dragParamId_ == nl3::P_LFO1_RATE) ? (r2 / std::max(1e-6, r1)) : (r1 / std::max(1e-6, r2));
+        l1 = (dragParamId_ == nl3::P_LFO1_RATE ? "LFO1 " : "LFO2 ") + juce::String::formatted("*%.2f", ratio);
+    }
+    if ((dragParamId_ == nl3::P_FILT_FREQ1 || dragParamId_ == nl3::P_FILT_FREQ2)
+        && proc_.getEffectiveParamValue(nl3::P_FILT_MODE) != 0) {
+        const double f1 = nl3::tables::filterCutoffHz(proc_.getEffectiveParamValue(nl3::P_FILT_FREQ1));
+        const double f2 = nl3::tables::filterCutoffHz(proc_.getEffectiveParamValue(nl3::P_FILT_FREQ2));
+        l1 = juce::String(dragParamId_ == nl3::P_FILT_FREQ1 ? "Flt1 /" : "Flt2 *")
+           + juce::String::formatted("%.2f", f2 / std::max(1.0, f1));
+    }
+
+    showTransientLcd(l1, l2);
+    repaint();
+}
+
+void OpenAmNl3Editor::mouseUp(const juce::MouseEvent &)
+{
+    if (auditionNoteHeld_) {
+        auditionNoteHeld_ = false;
+        proc_.triggerAuditionNote(false, 60);
+    }
+    if (gestureOpen_ && dragParamId_ >= 0) {
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_)))
+            param->endChangeGesture();
+    }
+    gestureOpen_ = false;
+    dragKind_ = DragKind::None;
+    dragIdx_ = -1;
+    dragParamId_ = -1;
+    pressedBtn_ = -1;
+    repaint();
+}
+
+void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
+{
+    if (e.mods.isPopupMenu() || e.mods.isAltDown())
+        return;
+    const auto mm = panelPosFromEvent(e);
+    const int he = hitEncoder(mm);
+    if (he >= 0) {
+        const int pid = resolveEncoderParam(he);
+        const int def = nl3::getParamInfo(pid).defVal;
+        proc_.setParamFromUi(pid, def);
+        const auto snap = proc_.getCurrentProgramSnapshot();
+        showTransientLcd(nl3::paramDisplayName(pid), nl3::formatParamValue(pid, def, &snap));
+        repaint();
+        return;
+    }
+    const int hk = hitTopKnob(mm);
+    if (hk >= 0) {
+        const int pid = topKnobs_[static_cast<size_t>(hk)].paramId;
+        const int def = nl3::getParamInfo(pid).defVal;
+        proc_.setParamFromUi(pid, def);
+        const auto snap = proc_.getCurrentProgramSnapshot();
+        showTransientLcd(nl3::paramDisplayName(pid), nl3::formatParamValue(pid, def, &snap));
+        repaint();
+    }
+}
+
+void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
+{
+    const auto mm = panelPosFromEvent(e);
+    const int dir = (wheel.deltaY > 0.0f) ? 1 : -1;
+
+    if (hitLcd(mm) || hitRotaryDial(mm)) {
+        proc_.stepProgram(-dir);
+        dialAngleRad_ += (dir > 0 ? -0.35f : 0.35f);
+        repaint();
+        return;
+    }
+
+    int pid = -1;
+    const int he = hitEncoder(mm);
+    if (he >= 0) pid = resolveEncoderParam(he);
+    const int hk = hitTopKnob(mm);
+    if (hk >= 0) pid = topKnobs_[static_cast<size_t>(hk)].paramId;
+    if (pid < 0)
+        return;
+
+    const auto info = nl3::getParamInfo(pid);
+    const int step = (info.maxVal - info.minVal > 30 && !e.mods.isCommandDown()) ? 2 : 1;
+    const int next = std::clamp(proc_.getEffectiveParamValue(pid) + dir * step, info.minVal, info.maxVal);
+    proc_.setParamFromUi(pid, next);
+    const auto snap = proc_.getCurrentProgramSnapshot();
+    showTransientLcd(nl3::paramDisplayName(pid), nl3::formatParamValue(pid, next, &snap));
+    repaint();
+}
+
+bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
+{
+    if (key.isKeyCode(juce::KeyPress::leftKey)) { proc_.stepProgram(-1); repaint(); return true; }
+    if (key.isKeyCode(juce::KeyPress::rightKey)) { proc_.stepProgram(1); repaint(); return true; }
+    return false;
+}
+
+void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
+{
+    auto cycleParam = [&](int pid, int maxState) {
+        const int cur = proc_.getEffectiveParamValue(pid);
+        const int next = (cur + 1 > maxState) ? 0 : (cur + 1);
+        proc_.setParamFromUi(pid, next);
+        const auto snap = proc_.getCurrentProgramSnapshot();
+        showTransientLcd(nl3::paramDisplayName(pid), nl3::formatParamValue(pid, next, &snap));
+    };
+
+    switch (b.actionId) {
+    case ACT_WRITE:       showWriteDialog(); return;
+    case ACT_IMPORT:      showImportDialog(); return;
+    case ACT_INIT:
+        if (shiftHeld) { proc_.loadFmInit(); showTransientLcd("Initialized", "Init FM sound"); return; }
+        showInitMenu();
+        return;
+    case ACT_BANK_PREV:   proc_.stepBank(-1); lcdTempTicks_ = 0; return;
+    case ACT_BANK_NEXT:   proc_.stepBank(1); lcdTempTicks_ = 0; return;
+    case ACT_PROG_PREV:   proc_.stepProgram(-1); lcdTempTicks_ = 0; return;
+    case ACT_PROG_NEXT:   proc_.stepProgram(1); lcdTempTicks_ = 0; return;
+    case ACT_COMPARE:     proc_.toggleCompare(); showTransientLcd("Compare", proc_.isComparing() ? "Original" : "Edited"); return;
+    case ACT_CLOCK_MENU:  showClockMenu(); return;
+    case ACT_SOUND_EDIT:  setActivePage(1); setEditTab(2); return;
+    case ACT_SYNTH_MENU:  showSynthMenu(); return;
+    case ACT_PANIC:       proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); return;
+    case ACT_PAGE_FRONT:  setActivePage(0); return;
+    case ACT_PAGE_EDIT:   setActivePage(1); return;
+
+    case ACT_ACTIVE_DEVICE:
+        if (shiftHeld) { cycleParam(nl3::P_ACT_WHEEL, 1); return; }
+        {
+            const int ps = proc_.getEffectiveParamValue(nl3::P_ACT_PSTICK);
+            const int sp = proc_.getEffectiveParamValue(nl3::P_ACT_SPEDAL);
+            const int comb = ((ps ? 1 : 0) | (sp ? 2 : 0) + 1) & 3;
+            proc_.setParamFromUi(nl3::P_ACT_PSTICK, (comb & 1) ? 1 : 0);
+            proc_.setParamFromUi(nl3::P_ACT_SPEDAL, (comb & 2) ? 1 : 0);
+            showTransientLcd("Active Device", juce::String((comb & 1) ? "PStk " : "") + ((comb & 2) ? "SPdl" : ""));
+        }
+        return;
+    case ACT_OCT_DOWN: {
+        const int next = std::max(0, proc_.getEffectiveParamValue(nl3::P_OCTAVE_SHIFT) - 1);
+        proc_.setParamFromUi(nl3::P_OCTAVE_SHIFT, next);
+        showTransientLcd("Octave Shift", nl3::formatParamValue(nl3::P_OCTAVE_SHIFT, next));
+        return;
+    }
+    case ACT_OCT_UP: {
+        const int next = std::min(4, proc_.getEffectiveParamValue(nl3::P_OCTAVE_SHIFT) + 1);
+        proc_.setParamFromUi(nl3::P_OCTAVE_SHIFT, next);
+        showTransientLcd("Octave Shift", nl3::formatParamValue(nl3::P_OCTAVE_SHIFT, next));
+        return;
+    }
+    case ACT_VIB_SRC:
+        if (shiftHeld) { setActivePage(1); setEditTab(2); return; }
+        cycleParam(nl3::P_VIB_SOURCE, 2);
+        return;
+    case ACT_ARP_RUN:
+        if (shiftHeld) { cycleParam(nl3::P_ARP_SYNC, 1); return; }
+        cycleParam(nl3::P_ARP_RUN, 1);
+        return;
+    case ACT_CHORD_MEM:
+        if (shiftHeld) {
+            if (proc_.getTelemetry().stackLearning) {
+                proc_.commitStackLearn();
+                showTransientLcd("Stack Stored", "Count: " + juce::String(proc_.getChordCount()));
+                return;
+            }
+            proc_.startStackLearn();
+            showTransientLcd("Stack Learn", "Play keys, click");
+            return;
+        }
+        if (proc_.getTelemetry().chordLearning) {
+            proc_.commitChordLearn();
+            showTransientLcd("Chord Stored", "Count: " + juce::String(proc_.getChordCount()));
+            return;
+        }
+        cycleParam(nl3::P_CHORD_MEM, 1);
+        return;
+    case ACT_KB_HOLD:
+        if (shiftHeld) { proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); return; }
+        cycleParam(nl3::P_KB_HOLD, 1);
+        return;
+    case ACT_GLIDE_MODE: cycleParam(nl3::P_GLIDE_MODE, 2); return;
+    case ACT_MONO_MODE:
+        if (shiftHeld) { cycleParam(nl3::P_MONO_ALLOC, 2); return; }
+        cycleParam(nl3::P_MONO_MODE, 1);
+        return;
+    case ACT_LEGATO_MODE: cycleParam(nl3::P_LEGATO_MODE, 1); return;
+    case ACT_NL3_UNISON:  cycleParam(nl3::P_NL3_UNISON, 1); return;
+    case ACT_NL2_UNISON:  cycleParam(nl3::P_NL2_UNISON, 1); return;
+
+    case ACT_MORPH_VEL:
+    case ACT_MORPH_KBD:
+    case ACT_MORPH_AT:
+    case ACT_MORPH_WHL: {
+        const int grp = (b.actionId == ACT_MORPH_VEL) ? nl3::MORPH_VELOCITY
+                      : (b.actionId == ACT_MORPH_KBD) ? nl3::MORPH_KEYBOARD
+                      : (b.actionId == ACT_MORPH_AT)  ? nl3::MORPH_ATOUCH
+                                                      : nl3::MORPH_WHEEL;
+        if (shiftHeld) {
+            for (int s = 0; s < nl3::N_MORPH_SLOTS; ++s)
+                proc_.setParamFromUi(nl3::morphParamId(grp, s), 0);
+            showTransientLcd("Morph Cleared", nl3::MORPH_GROUP_NAME[grp]);
+            return;
+        }
+        morphAssignGrp_ = (morphAssignGrp_ == grp) ? -1 : grp;
+        showTransientLcd("Morph Assign", morphAssignGrp_ >= 0 ? nl3::MORPH_GROUP_NAME[grp] : "Off");
+        return;
+    }
+    case ACT_MONITOR:
+        if (shiftHeld && copiedKnobVal_ >= 0 && hoveredEnc_ >= 0) {
+            const int pid = resolveEncoderParam(hoveredEnc_);
+            proc_.setParamFromUi(pid, copiedKnobVal_);
+            showTransientLcd("Pasted Value", juce::String(copiedKnobVal_));
+            return;
+        }
+        monitorMode_ = !monitorMode_;
+        showTransientLcd("Monitor / Mute", monitorMode_ ? "Active" : "Off");
+        return;
+    case ACT_SHIFT:
+        shiftLatched_ = !shiftLatched_;
+        return;
+
+    case ACT_LFO1_WAVE:
+        if (shiftHeld) { cycleParam(nl3::P_LFO1_ENV_KBS, 2); return; }
+        cycleParam(nl3::P_LFO1_WAVE, 5);
+        return;
+    case ACT_LFO1_DEST:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_LFO1); showTransientLcd("LFO 1 Mute", (proc_.getSectionMuteMask() & nl3::MUTE_LFO1) ? "Muted" : "Active"); return; }
+        if (shiftHeld) { cycleParam(nl3::P_LFO1_MONO, 1); return; }
+        cycleParam(nl3::P_LFO1_DEST, 11);
+        return;
+    case ACT_LFO2_WAVE:
+        if (shiftHeld) { cycleParam(nl3::P_LFO2_ENV_KBS, 2); return; }
+        cycleParam(nl3::P_LFO2_WAVE, 5);
+        return;
+    case ACT_LFO2_DEST:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_LFO2); showTransientLcd("LFO 2 Mute", (proc_.getSectionMuteMask() & nl3::MUTE_LFO2) ? "Muted" : "Active"); return; }
+        if (shiftHeld) { cycleParam(nl3::P_LFO2_MONO, 1); return; }
+        cycleParam(nl3::P_LFO2_DEST, 11);
+        return;
+    case ACT_MENV_DEST:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_MENV); showTransientLcd("ModEnv Mute", (proc_.getSectionMuteMask() & nl3::MUTE_MENV) ? "Muted" : "Active"); return; }
+        if (shiftHeld) { cycleParam(nl3::P_MENV_REPEAT, 1); return; }
+        cycleParam(nl3::P_MENV_DEST, 11);
+        return;
+    case ACT_OSC1_WAVE:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_OSC1); showTransientLcd("Osc 1 Mute", (proc_.getSectionMuteMask() & nl3::MUTE_OSC1) ? "Muted" : "Active"); return; }
+        if (shiftHeld) { cycleParam(nl3::P_OSC1_SYNC, 1); return; }
+        cycleParam(nl3::P_OSC1_WAVE, 5);
+        return;
+    case ACT_OSC2_PARTIAL:
+        if (shiftHeld) { cycleParam(nl3::P_OSC2_KBT_OFF, 1); return; }
+        cycleParam(nl3::P_OSC2_PARTIAL, 1);
+        return;
+    case ACT_OSC2_WAVE:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_OSC2); showTransientLcd("Osc 2 Mute", (proc_.getSectionMuteMask() & nl3::MUTE_OSC2) ? "Muted" : "Active"); return; }
+        if (shiftHeld) { cycleParam(nl3::P_OSC2_SYNC, 1); return; }
+        cycleParam(nl3::P_OSC2_WAVE, 5);
+        return;
+    case ACT_OSCMOD_TYPE:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_OSCMOD); showTransientLcd("OscMod Mute", (proc_.getSectionMuteMask() & nl3::MUTE_OSCMOD) ? "Muted" : "Active"); return; }
+        cycleParam(nl3::P_OSCMOD_TYPE, 5);
+        return;
+    case ACT_FENV_VEL:   cycleParam(nl3::P_FENV_VEL, 1); return;
+    case ACT_FILT_SLOPE:
+        proc_.setParamFromUi(nl3::P_FILT_MODE, 0);
+        cycleParam(nl3::P_FILT1_SLOPE, 2);
+        return;
+    case ACT_FILT1_TYPE:
+        if (monitorMode_) { proc_.toggleSectionMuteBit(nl3::MUTE_FILTER); showTransientLcd("Filter Mute", (proc_.getSectionMuteMask() & nl3::MUTE_FILTER) ? "Bypassed" : "Active"); return; }
+        if (proc_.getEffectiveParamValue(nl3::P_FILT_MODE) != 0) {
+            proc_.setParamFromUi(nl3::P_FILT_MODE, 0);
+            showTransientLcd("Single Filter", nl3::formatParamValue(nl3::P_FILT1_TYPE, proc_.getEffectiveParamValue(nl3::P_FILT1_TYPE)));
+            return;
+        }
+        cycleParam(nl3::P_FILT1_TYPE, 5);
+        return;
+    case ACT_FILT1_KBT:
+        if (shiftHeld) { cycleParam(nl3::P_FILT_BYPASS, 1); return; }
+        cycleParam(nl3::P_FILT1_KBT, 1);
+        return;
+    case ACT_FILT2_TYPE:
+        if (shiftHeld) { cycleParam(nl3::P_FILT2_ENV, 1); return; }
+        if (proc_.getEffectiveParamValue(nl3::P_FILT_MODE) == 0) {
+            proc_.setParamFromUi(nl3::P_FILT_MODE, 1);
+            showTransientLcd("Multi Filter", nl3::formatParamValue(nl3::P_FILT2_TYPE, proc_.getEffectiveParamValue(nl3::P_FILT2_TYPE)));
+            return;
+        }
+        cycleParam(nl3::P_FILT2_TYPE, 5);
+        return;
+    default:
+        break;
+    }
+}
+
+void OpenAmNl3Editor::showProgramBrowserMenu()
+{
+    juce::PopupMenu menu;
+    const int nb = proc_.getNumBanks();
+    const int curBank = proc_.getCurrentBankIndex();
+    const int curSlot = proc_.getCurrentSlotIndex();
+
+    for (int b = 0; b < nb; ++b) {
+        juce::PopupMenu bankSub;
+        const int sz = proc_.getBankSize(b);
+        int flatOffset = 0;
+        for (int k = 0; k < b; ++k)
+            flatOffset += proc_.getBankSize(k);
+        for (int s = 0; s < sz; ++s) {
+            const juce::String nm = proc_.getProgramName(flatOffset + s);
+            bankSub.addItem(10000 + b * 256 + s, nm, true, b == curBank && s == curSlot);
+        }
+        menu.addSubMenu(proc_.getBankName(b), bankSub, true, nullptr, b == curBank);
+    }
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [this](int sel) {
+            if (sel >= 10000) {
+                const int code = sel - 10000;
+                proc_.selectBankAndSlot(code / 256, code % 256);
+                lcdTempTicks_ = 0;
+                repaint();
+            }
+        });
+}
+
+void OpenAmNl3Editor::showWriteDialog()
+{
+    auto *w = new juce::AlertWindow("WRITE PROGRAM",
+                                    "Save current sound to Documents/OpenAM-NL3/Programs (.oamnl3 + native 261B .syx):",
+                                    juce::MessageBoxIconType::NoIcon);
+    w->setLookAndFeel(&look_);
+    w->addTextEditor("name", proc_.getCurrentProgramDisplayName(), "Program Name (max 16 chars):");
+    juce::StringArray cats;
+    for (int i = 0; i < nl3::N_CATEGORIES; ++i)
+        cats.add(nl3::CATEGORY_NAMES[i]);
+    w->addComboBox("cat", cats, "Category:");
+    if (auto *cb = w->getComboBoxComponent("cat"))
+        cb->setSelectedItemIndex(std::clamp(proc_.getCurrentCategory(), 0, nl3::N_CATEGORIES - 1), juce::dontSendNotification);
+    w->addButton("Save .oamnl3 + .syx", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Save .oamnl3 Only", 2);
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    addAndMakeVisible(w);
+    w->setCentrePosition(getLocalBounds().getCentre());
+    w->toFront(true);
+
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([sp, w](int res) {
+        if (sp == nullptr || res <= 0)
+            return;
+        const juce::String name = w->getTextEditorContents("name").substring(0, 16);
+        int cat = sp->proc_.getCurrentCategory();
+        if (auto *cb = w->getComboBoxComponent("cat"))
+            cat = std::max(0, cb->getSelectedItemIndex());
+        juce::String msg;
+        sp->proc_.writeCurrentProgram(name.isEmpty() ? "Untitled" : name, cat, res == 1, msg);
+        sp->showTransientLcd("Saved Program", name.isEmpty() ? "Untitled" : name);
+        pfio::tell(*sp, "WRITE", msg);
+        sp->repaint();
+    }), true);
+}
+
+void OpenAmNl3Editor::showImportDialog()
+{
+    auto *w = new juce::AlertWindow("IMPORT / PROGRAMS FOLDER",
+                                    "Import native 261-byte .syx / .mid banks, .oamnl3 programs, or .zip archives:",
+                                    juce::MessageBoxIconType::NoIcon);
+    w->setLookAndFeel(&look_);
+    pfio::addButtons(*w);
+    w->addButton("Close", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    addAndMakeVisible(w);
+    w->setCentrePosition(getLocalBounds().getCentre());
+    w->toFront(true);
+
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([sp](int res) {
+        if (sp == nullptr)
+            return;
+        pfio::handle(res, *sp, sp->proc_.programFolder(), ".syx;.mid;.oamnl3", "program",
+                     [sp]() { if (sp != nullptr) { sp->proc_.rescanUserBanks(); sp->repaint(); } }, true);
+    }), true);
+}
+
+void OpenAmNl3Editor::showInitMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Sound Init (Subtractive Saw)");
+    menu.addItem(2, "FM Init (4-Op Dual Sine DFM + Env LFOs)");
+    menu.addSeparator();
+    menu.addItem(3, "Unlock All Locked Parameters");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [this](int sel) {
+            if (sel == 1) { proc_.loadSoundInit(); showTransientLcd("Initialized", "Init sound"); repaint(); return; }
+            if (sel == 2) { proc_.loadFmInit(); showTransientLcd("Initialized", "Init FM sound"); repaint(); return; }
+            if (sel == 3) { proc_.midiCc.unlockAll(); showTransientLcd("Lock Param", "All Unlocked"); repaint(); }
+        });
+}
+
+void OpenAmNl3Editor::showClockMenu()
+{
+    juce::PopupMenu menu;
+    const int src = proc_.getEffectiveParamValue(nl3::P_CLOCK_SOURCE);
+    const int ksync = proc_.getEffectiveParamValue(nl3::P_CLOCK_KEY_SYNC);
+    menu.addItem(1, "Clock: Host DAW Sync", true, src == 0);
+    menu.addItem(2, "Clock: Internal (" + juce::String(proc_.getEffectiveParamValue(nl3::P_MASTER_BPM)) + " BPM)", true, src == 1);
+    menu.addSeparator();
+    menu.addItem(3, "Clock Key Sync", true, ksync != 0);
+    menu.addItem(4, "Open Global Clock / Arp View...");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [this](int sel) {
+            if (sel == 1) { proc_.setParamFromUi(nl3::P_CLOCK_SOURCE, 0); repaint(); return; }
+            if (sel == 2) { proc_.setParamFromUi(nl3::P_CLOCK_SOURCE, 1); repaint(); return; }
+            if (sel == 3) { proc_.setParamFromUi(nl3::P_CLOCK_KEY_SYNC, proc_.getEffectiveParamValue(nl3::P_CLOCK_KEY_SYNC) ? 0 : 1); repaint(); return; }
+            if (sel == 4) { setActivePage(1); setEditTab(2); }
+        });
+}
+
+void OpenAmNl3Editor::showSynthMenu()
+{
+    juce::PopupMenu menu;
+    const int poly = proc_.getEffectiveParamValue(nl3::P_POLYPHONY);
+    const int qual = proc_.getEffectiveParamValue(nl3::P_QUALITY);
+    menu.addSectionHeader("QUALITY & POLYPHONY");
+    menu.addItem(1, "Oversampling: Standard 1x", true, qual == 0);
+    menu.addItem(2, "Oversampling: HQ 2x", true, qual == 1);
+    menu.addSeparator();
+    menu.addItem(3, "Polyphony: 8 Voices",  true, poly == 0);
+    menu.addItem(4, "Polyphony: 16 Voices", true, poly == 1);
+    menu.addItem(5, "Polyphony: 24 Voices", true, poly == 2);
+    menu.addSeparator();
+    menu.addItem(6, "Tooltips Enabled", true, tooltipsEnabled_);
+    menu.addItem(7, "Open Full Global Settings (EDIT View 3)...");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [this](int sel) {
+            if (sel == 1) { proc_.setParamFromUi(nl3::P_QUALITY, 0); return; }
+            if (sel == 2) { proc_.setParamFromUi(nl3::P_QUALITY, 1); return; }
+            if (sel >= 3 && sel <= 5) { proc_.setParamFromUi(nl3::P_POLYPHONY, sel - 3); return; }
+            if (sel == 6) {
+                tooltipsEnabled_ = !tooltipsEnabled_;
+                if (tooltipsEnabled_ && tooltipWindow_ == nullptr) tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+                if (!tooltipsEnabled_) tooltipWindow_.reset();
+                return;
+            }
+            if (sel == 7) { setActivePage(1); setEditTab(2); }
+        });
+}
+
+void OpenAmNl3Editor::showTransientLcd(const juce::String &l1, const juce::String &l2)
+{
+    lcdTempL1_ = l1.substring(0, 16);
+    lcdTempL2_ = l2.substring(0, 16);
+    lcdTempTicks_ = 60; // ~2 seconds at 30 Hz
+}
+
+void OpenAmNl3Editor::formatPitch7Seg(juce::String &out) const
+{
+    const int wave = proc_.getEffectiveParamValue(nl3::P_OSC2_WAVE);
+    const bool kbtOff = proc_.getEffectiveParamValue(nl3::P_OSC2_KBT_OFF) != 0;
+    const bool partial = proc_.getEffectiveParamValue(nl3::P_OSC2_PARTIAL) != 0;
+
+    if (kbtOff) {
+        const double hz = nl3::tables::osc2FixedHz(proc_.getEffectiveParamValue(nl3::P_OSC2_COARSE),
+                                                   proc_.getEffectiveParamValue(nl3::P_OSC2_FINE));
+        if (hz >= 1000.0) { out = juce::String::formatted("%.1f", hz * 0.001); return; }
+        if (hz >= 100.0)  { out = juce::String::formatted("%3.0f", hz); return; }
+        out = juce::String::formatted("%.1f", hz);
+        return;
+    }
+    if (wave == 5) {
+        const int cVal = proc_.getEffectiveParamValue(nl3::P_OSC2_CARRIER_PITCH);
+        const int mVal = proc_.getEffectiveParamValue(nl3::P_OSC2_MOD_PITCH);
+        if (partial) {
+            const int cp = nl3::tables::dualSineCarrierPartialIndex(cVal);
+            const int mp = static_cast<int>(std::lround(nl3::tables::partialDisplayValue(mVal)));
+            out = juce::String(cp) + "." + juce::String(std::clamp(std::abs(mp), 0, 99));
+            return;
+        }
+        const int cs = nl3::tables::dualSineCarrierSemitones(cVal);
+        out = juce::String(cs);
+        return;
+    }
+    if (partial) {
+        const double p = nl3::tables::partialDisplayValue(proc_.getEffectiveParamValue(nl3::P_OSC2_COARSE));
+        if (std::abs(p) < 10.0) { out = juce::String::formatted("%.1f", p); return; }
+        out = juce::String::formatted("%.0f", p);
+        return;
+    }
+    const int semi = proc_.getEffectiveParamValue(nl3::P_OSC2_COARSE) - 64;
+    out = juce::String(semi);
+}
+
+void OpenAmNl3Editor::computeLcdLines(juce::String &l1, juce::String &l2) const
+{
+    if (lcdTempTicks_ > 0 || frozenSnapshot_) {
+        if (lcdTempL1_.isNotEmpty() || lcdTempL2_.isNotEmpty()) {
+            l1 = lcdTempL1_;
+            l2 = lcdTempL2_;
+            return;
+        }
+    }
+    const int bank = proc_.getCurrentBankIndex() + 1;
+    const int slot = proc_.getCurrentSlotIndex() + 1;
+    const int bpm = proc_.getEffectiveParamValue(nl3::P_MASTER_BPM);
+    const char *cat = nl3::CATEGORY_NAMES[std::clamp(proc_.getCurrentCategory(), 0, nl3::N_CATEGORIES - 1)];
+    l1 = juce::String::formatted("Prg %d:%03d%c %3d", bank, slot, proc_.isComparing() ? 'C' : ' ', bpm);
+    l2 = proc_.getCurrentProgramDisplayName();
+    if (l2.isEmpty())
+        l2 = cat;
+}
+
+void OpenAmNl3Editor::setFrozenForSnapshot(bool freeze)
+{
+    frozenSnapshot_ = freeze;
+    if (freeze) stopTimer();
+    if (!freeze) startTimerHz(30);
+}
+
+void OpenAmNl3Editor::setActivePage(int page)
+{
+    uiPage_ = std::clamp(page, 0, 1);
+    proc_.uiPage.store(uiPage_, std::memory_order_relaxed);
+    editViews_.setVisible(uiPage_ == 1);
+    repaint();
+}
+
+void OpenAmNl3Editor::setEditTab(int tab)
+{
+    editViews_.setActiveTab(tab);
+    repaint();
+}
+
+void OpenAmNl3Editor::setLcdOverride(const juce::String &l1, const juce::String &l2)
+{
+    lcdTempL1_ = l1.substring(0, 16);
+    lcdTempL2_ = l2.substring(0, 16);
+    lcdTempTicks_ = 9999;
+    repaint();
+}
+
+void OpenAmNl3Editor::setMorphAssignModeForSnapshot(int morphGroup)
+{
+    morphAssignGrp_ = morphGroup;
+    repaint();
+}
+
+void OpenAmNl3Editor::setDemoPulseLevels(float lfo1, float lfo2, float modEnv, float midiIn)
+{
+    demoLfo1_ = lfo1;
+    demoLfo2_ = lfo2;
+    demoModEnv_ = modEnv;
+    demoMidiIn_ = midiIn;
+    repaint();
+}
+
+std::vector<int> OpenAmNl3Editor::collectFrontReachableParamIds() const
+{
+    std::vector<int> ids;
+    for (size_t i = 0; i < encoders_.size(); ++i)
+        ids.push_back(nl3::MORPH_SLOT_DEFAULT_PARAM[encoders_[i].morphSlot]);
+    for (const auto &k : topKnobs_)
+        ids.push_back(k.paramId);
+    for (const auto &b : buttons_) {
+        if (b.primaryParamId >= 0)
+            ids.push_back(b.primaryParamId);
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
 }
