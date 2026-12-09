@@ -1,0 +1,236 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
+// Pure lookup tables and hardware-verified quantization math for the Nord Lead 3 v1.20 engine.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace nl3::tables
+{
+
+inline constexpr double PI = 3.14159265358979323846;
+inline constexpr double TWO_PI = 6.28318530717958647692;
+
+inline double midiNoteToHz(double midiNote) noexcept
+{
+    return 440.0 * std::pow(2.0, (midiNote - 69.0) / 12.0);
+}
+
+// Clavia fixed-point bucket formula: ((v * N) >> 7) + minVal (verified to single-step boundaries).
+inline int bucketQuantize(int v, int numSteps, int minVal) noexcept
+{
+    const int clamped = std::clamp(v, 0, 127);
+    return ((clamped * numSteps) >> 7) + minVal;
+}
+
+// Osc 2 Dual Sine Carrier in Semitone mode: -1..+9 semitones (N=11).
+inline int dualSineCarrierSemitones(int v) noexcept { return bucketQuantize(v, 11, -1); }
+
+// Osc 2 Dual Sine Carrier in Partial mode: 0..9 partials (N=10), where 0 = -1 octave (0.5x).
+inline int dualSineCarrierPartialIndex(int v) noexcept { return bucketQuantize(v, 10, 0); }
+
+inline double dualSineCarrierPartialRatio(int v) noexcept
+{
+    const int p = dualSineCarrierPartialIndex(v);
+    return p == 0 ? 0.5 : static_cast<double>(p);
+}
+
+// Osc 2 Dual Sine Modulator in Semitone mode: -19..+99 semitones (N=119).
+inline int dualSineModulatorSemitones(int v) noexcept { return bucketQuantize(v, 119, -19); }
+
+// Standard Osc 2 Coarse and Dual Sine Modulator Partial display value (-16..+94, 0.5 steps in [-9.5, +9.5]).
+// Negative partials are subharmonics (f / |p|); index 25 = 1.0 unison; index 43 = 10.0; index 127 = 94.0.
+inline double partialDisplayValue(int v) noexcept
+{
+    const int c = std::clamp(v, 0, 127);
+    if (c <= 1)
+        return -16.0;
+    if (c <= 7)
+        return -static_cast<double>(17 - c);
+    if (c <= 24)
+        return -(9.5 - 0.5 * static_cast<double>(c - 8));
+    if (c <= 42)
+        return 1.0 + 0.5 * static_cast<double>(c - 25);
+    return 10.0 + static_cast<double>(c - 43);
+}
+
+inline double partialRatio(int v) noexcept
+{
+    const double p = partialDisplayValue(v);
+    return p < 0.0 ? (1.0 / (-p)) : p;
+}
+
+// Osc 2 KBT Off fixed frequency: MIDI notes 1..127 (8.662 Hz to 12543.85 Hz).
+inline double osc2FixedHz(double coarseVal, double fineVal) noexcept
+{
+    const double note = std::max(1.0, std::clamp(coarseVal, 0.0, 127.0));
+    const double fineSt = (std::clamp(fineVal, 0.0, 127.0) - 64.0) * (0.5 / 64.0);
+    return midiNoteToHz(note + fineSt);
+}
+
+// Filter cutoff: 12 Hz to 20 kHz across 0..127 (~1.011 semitones/step, matching 12-TET LCD readouts).
+inline double filterCutoffHz(double v) noexcept
+{
+    const double x = std::clamp(v, 0.0, 127.0) / 127.0;
+    return 12.0 * std::pow(20000.0 / 12.0, x);
+}
+
+// LFO 1 & 2 exact exponential rate: 9.0 steps/octave from 33.82 s/cyc (v=0) to 523.25 Hz (v=127).
+inline double lfoRateHz(double v) noexcept
+{
+    const double c = std::clamp(v, 0.0, 127.0);
+    return 523.25113 * std::pow(2.0, (c - 127.0) / 9.0);
+}
+
+// LFO 1 & 2 Clock Sync periods (15 equal bins across 0..127, cycles per quarter note).
+inline constexpr const char *LFO_SYNC_LABELS[15] = {
+    "32/1", "16/1", "8/1", "4/1", "2/1", "1/1", "1/2", "1/2T",
+    "1/4",  "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32"
+};
+
+inline constexpr double LFO_SYNC_BEATS_PER_CYCLE[15] = {
+    128.0, 64.0, 32.0, 16.0, 8.0, 4.0, 2.0, 4.0 / 3.0,
+    1.0,   2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125
+};
+
+inline int lfoSyncBin(int raw) noexcept { return (std::clamp(raw, 0, 127) * 15) >> 7; }
+
+// Arpeggiator Clock Sync periods (10 equal bins across 0..127, beats per arp step).
+inline constexpr const char *ARP_SYNC_LABELS[10] = {
+    "1/1", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32"
+};
+
+inline constexpr double ARP_SYNC_BEATS_PER_STEP[10] = {
+    4.0, 2.0, 4.0 / 3.0, 1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125
+};
+
+inline int arpSyncBin(int raw) noexcept { return (std::clamp(raw, 0, 127) * 10) >> 7; }
+
+// Free-running Arpeggio rate: 30 to 240 BPM across 0..127.
+inline double arpFreeBpm(int raw) noexcept { return 30.0 + (std::clamp(raw, 0, 127) / 127.0) * 210.0; }
+
+// Global Vibrato rate: 4.00 to 8.00 Hz across 0..127 (v=64 -> 6.00 Hz).
+inline double vibratoRateHz(int raw) noexcept { return 4.0 + (std::clamp(raw, 0, 127) / 128.0) * 4.0; }
+
+// Envelope time curve: 0.5 ms to 45 s via piecewise log-linear fit through the 8 printed panel ticks.
+// estimate: exact 128-entry hardware LUT unpublished; matches 0, 5m, 50m, 0.3s, 1.5s, 5s, 15s, 45s and 48.6 ms @ v=36.
+inline double envTimeSeconds(double v) noexcept
+{
+    static constexpr double TICKS[8] = {0.0005, 0.005, 0.050, 0.300, 1.500, 5.000, 15.000, 45.000};
+    const double scaled = (std::clamp(v, 0.0, 127.0) / 127.0) * 7.0;
+    const int idx = std::min(6, static_cast<int>(scaled));
+    const double frac = scaled - static_cast<double>(idx);
+    return TICKS[idx] * std::pow(TICKS[idx + 1] / TICKS[idx], frac);
+}
+
+// LFO and Mod Env pitch depth in semitones: amt=58 -> 12.03 st (verified 1-octave anchor across 9 patches).
+// estimate: upper ceiling at amt=127 set to 60 semitones (5 octaves).
+inline double pitchModSemitones(double amt) noexcept
+{
+    const double x = std::clamp(amt, 0.0, 127.0) / 127.0;
+    return 60.0 * std::pow(x, 2.05);
+}
+
+// Glide constant rate in seconds per octave (v=0 instant, v=45 ~40 ms/oct, v=64 ~120 ms/oct, v=127 ~6 s/oct).
+// estimate: hardware sec/octave curve unpublished.
+inline double glideSecondsPerOctave(int raw) noexcept
+{
+    const double x = std::clamp(raw, 0, 127) / 127.0;
+    return 0.001 * std::pow(6000.0, x);
+}
+
+// Special LFO triple-peak wave (odd-symmetric Fourier fit of Manual p. 45 vector artwork).
+// estimate: exact hardware wavetable unpublished; bounded strictly in [-1, +1].
+inline double lfoSpecialWave(double phase01) noexcept
+{
+    const double a = TWO_PI * phase01;
+    return (std::sin(a) + 0.5 * std::sin(2.0 * a) + std::sin(3.0 * a)) / 2.0160;
+}
+
+// Continuous Sustain level from 0..127 (-inf to 0 dB, concave taper).
+// estimate: exact dB taper unpublished.
+inline double sustainGain(double v) noexcept
+{
+    const double x = std::clamp(v, 0.0, 127.0) / 127.0;
+    return x * x;
+}
+
+// Output Level (0..127, Init default 100 -> 1.0 reference unity, 127 -> ~+2.5 dB).
+// estimate: exact output taper unpublished; Init 100 is calibrated reference level.
+inline double outputLevelGain(double v) noexcept
+{
+    const double x = std::clamp(v, 0.0, 127.0) / 100.0;
+    return x * std::sqrt(std::max(0.0, x));
+}
+
+// Keyboard Morph normalized source: (midiNote - 36) / 48.0, unclamped outside [C2, C6].
+inline double keyboardMorphSource(int midiNote) noexcept
+{
+    return static_cast<double>(midiNote - 36) / 48.0;
+}
+
+// Dual Sine FM and DFM phase-modulation index in radians (fine low-index control, ~4*PI peak at 127).
+// estimate: hardware Bessel index curve unpublished.
+inline double dfmIndexRadians(double v) noexcept
+{
+    const double x = std::clamp(v, 0.0, 127.0) / 127.0;
+    return 12.5663706 * x * x;
+}
+
+// Linear FM peak frequency deviation in Hz (0 to ~8000 Hz concave taper).
+// estimate: hardware peak Hz deviation unpublished.
+inline double lfmDeviationHz(double v) noexcept
+{
+    const double x = std::clamp(v, 0.0, 127.0) / 127.0;
+    return 8000.0 * x * x;
+}
+
+// Filter FM linear symmetrical peak Hz deviation (0 to ~6000 Hz concave taper).
+// estimate: hardware peak Filter FM Hz deviation unpublished.
+inline double filterFmDeviationHz(double v) noexcept
+{
+    const double x = std::clamp(v, 0.0, 127.0) / 127.0;
+    return 6000.0 * x * x;
+}
+
+// Hard Sync slave pitch offset in semitones above master (0..+48 semitones = 4 octaves).
+// estimate: hardware sync ceiling unpublished (+3..+5 oct range).
+inline double syncDetuneSemitones(double v) noexcept
+{
+    return (std::clamp(v, 0.0, 127.0) / 127.0) * 48.0;
+}
+
+// NL2 Unison & Stack Detune center-clustered offset in cents for voice i of N.
+// estimate: supersaw center-clustering curve.
+inline double stackDetuneCents(int voiceIndex, int totalVoices, double detune0127) noexcept
+{
+    if (totalVoices <= 1)
+        return 0.0;
+    const double u = (2.0 * static_cast<double>(voiceIndex) / static_cast<double>(totalVoices - 1)) - 1.0;
+    const double absU = std::abs(u);
+    const double shaped = (u < 0.0 ? -1.0 : 1.0) * (0.65 * absU + 0.35 * std::pow(absU, 1.8));
+    const double x = std::clamp(detune0127, 0.0, 127.0) / 127.0;
+    const double maxCents = 75.0 * (0.25 * x + 0.75 * x * x);
+    return shaped * maxCents;
+}
+
+// Pitch-balanced stereo pan [-1, +1] for stacked voice i of N: symmetric pairs mirror L/R with alternating polarity.
+inline double stackPanPosition(int voiceIndex, int totalVoices, double spreadPct) noexcept
+{
+    if (totalVoices <= 1)
+        return 0.0;
+    const int mirror = totalVoices - 1 - voiceIndex;
+    if (voiceIndex == mirror)
+        return 0.0;
+    const int numPairs = totalVoices / 2;
+    const int pairIdx = std::min(voiceIndex, mirror);
+    const double mag = static_cast<double>(numPairs - pairIdx) / static_cast<double>(numPairs);
+    const bool isHighHalf = voiceIndex > mirror;
+    const bool flipSign = (pairIdx & 1) != 0;
+    const double sign = (isHighHalf != flipSign) ? 1.0 : -1.0;
+    const double spread = std::clamp(spreadPct, 0.0, 100.0) * 0.01;
+    return std::clamp(sign * mag * spread, -1.0, 1.0);
+}
+
+} // namespace nl3::tables

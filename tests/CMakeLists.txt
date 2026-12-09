@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(OpenAM_NL3_Tests LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_compile_options(-Wall -Wextra -Wpedantic)
+
+add_executable(sysex_tests
+    sysex_tests.cpp
+    ../dsp/Nl3Params.cpp
+    ../dsp/Nl3Program.cpp
+    ../dsp/Nl3Syx.cpp
+)
+target_include_directories(sysex_tests PRIVATE ../dsp)
