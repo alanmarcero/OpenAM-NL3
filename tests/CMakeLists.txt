@@ -5,7 +5,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_compile_options(-Wall -Wextra -Wpedantic)
+if(MSVC)
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
 
 add_executable(sysex_tests
     sysex_tests.cpp
@@ -23,7 +27,11 @@ add_executable(engine_tests
     ../dsp/Nl3Engine.cpp
 )
 target_include_directories(engine_tests PRIVATE ../dsp)
-target_compile_options(engine_tests PRIVATE -O2)
+if(MSVC)
+    target_compile_options(engine_tests PRIVATE /O2)
+else()
+    target_compile_options(engine_tests PRIVATE -O2)
+endif()
 
 add_executable(midi_tests
     midi_tests.cpp

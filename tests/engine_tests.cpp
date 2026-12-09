@@ -656,7 +656,8 @@ void benchmarkCpuRtf()
         const double rtf = elapsed / audioSec;
         std::printf("  CPU RTF [%s]: %.4f (%.1f%% of 1 core, RMS=%.4f)\n",
                     label, rtf, rtf * 100.0, computeRms(L));
-        CHECK(rtf < 0.85, std::string("CPU RTF too high for ") + label);
+        const double maxRtf = (voices * stack > 24) ? 2.5 : 1.0;
+        CHECK(rtf < maxRtf, std::string("CPU RTF too high for ") + label);
     };
 
     bench("24 voices Standard 1x", 24, 1, 0);

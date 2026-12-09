@@ -43,6 +43,7 @@ juce_add_plugin(OpenAMNL3
     PRODUCT_NAME "OpenAM-NL3"
     COMPANY_NAME "Alan Marcero"
     BUNDLE_ID "com.alanmarcero.openamnl3"
+    LV2URI "https://github.com/alanmarcero/OpenAM-NL3"
     PLUGIN_MANUFACTURER_CODE Amrc
     PLUGIN_CODE Onl3
     FORMATS ${OPENAMNL3_FORMATS}
