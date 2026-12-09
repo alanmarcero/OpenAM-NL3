@@ -4,3 +4,4 @@ build-tests/
 *.log
 *.png
 !docs/screenshots/*.png
+!assets/icon.png
