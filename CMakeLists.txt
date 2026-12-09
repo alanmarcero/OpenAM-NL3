@@ -1,0 +1,97 @@
+# OpenAM-NL3: VST3, AU (macOS), and Standalone synthesizer built with JUCE 8.
+#   cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENAMNL3_JUCE_DIR=/path/to/JUCE
+#   cmake --build build --config Release -j 4
+cmake_minimum_required(VERSION 3.22)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
+    if(NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
+    endif()
+endif()
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PLUGIN_VERSION LIMIT_COUNT 1)
+string(STRIP "${PLUGIN_VERSION}" PLUGIN_VERSION)
+project(OpenAMNL3 VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(OPENAMNL3_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: fetch from GitHub)")
+if(OPENAMNL3_JUCE_DIR)
+    add_subdirectory(${OPENAMNL3_JUCE_DIR} juce)
+else()
+    include(FetchContent)
+    FetchContent_Declare(juce
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG 8.0.9
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(juce)
+endif()
+
+set(OPENAMNL3_FORMATS VST3 Standalone)
+if(APPLE)
+    list(APPEND OPENAMNL3_FORMATS AU)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND OPENAMNL3_FORMATS LV2)
+endif()
+
+juce_add_plugin(OpenAMNL3
+    PRODUCT_NAME "OpenAM-NL3"
+    COMPANY_NAME "Alan Marcero"
+    BUNDLE_ID "com.alanmarcero.openamnl3"
+    PLUGIN_MANUFACTURER_CODE Amrc
+    PLUGIN_CODE Onl3
+    FORMATS ${OPENAMNL3_FORMATS}
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Instrument Synth
+    AU_MAIN_TYPE kAudioUnitType_MusicDevice
+    MICROPHONE_PERMISSION_ENABLED FALSE)
+
+juce_add_binary_data(OpenAMNL3Data SOURCES
+    fonts/Michroma-Regular.ttf
+    fonts/ArchivoSemiCondensed-Bold.ttf
+    fonts/ArchivoCondensed-Bold.ttf
+    fonts/Jost-Medium.ttf
+    fonts/Jost-SemiBold.ttf
+    fonts/JetBrainsMono-Medium.ttf
+    fonts/OFL-Michroma.txt
+    fonts/OFL-Archivo.txt
+    fonts/OFL-Jost.txt
+    fonts/OFL-JetBrainsMono.txt
+    presets/Alan_M_NL3_rev3.syx
+    presets/Alan_M_NL2_for_NL3.syx)
+
+set(OPENAMNL3_SOURCES
+    src/PluginProcessor.cpp
+    src/PluginEditor.cpp
+    dsp/Nl3Params.cpp
+    dsp/Nl3Program.cpp
+    dsp/Nl3Syx.cpp
+    dsp/Nl3Engine.cpp
+    dsp/Nl3Midi.cpp)
+
+target_sources(OpenAMNL3 PRIVATE ${OPENAMNL3_SOURCES})
+target_include_directories(OpenAMNL3 PRIVATE dsp src)
+
+target_compile_definitions(OpenAMNL3 PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+target_link_libraries(OpenAMNL3 PRIVATE
+    OpenAMNL3Data
+    juce::juce_audio_utils
+    PUBLIC
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_lto_flags
+    juce::juce_recommended_warning_flags)
