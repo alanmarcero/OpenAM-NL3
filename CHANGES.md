@@ -2,6 +2,15 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## [0.1.1] - 2026-12-09
+
+### Fixed
+- **Hanging notes:** Eliminated stuck voices across `Mono <-> Poly`, `Arp Run`, `Chord Memory`, `S.Pedal`, and preset switches; split `ArpStepEvent` into separate `offNote`/`onNote` fields; fixed overlapping same-pitch `NoteOn` leaks and Poly Legato slot retargeting; added `(logicalId, age)` voice ownership checks, `CC 120/121/123` handling, `releaseResources()` panic, and audition-note release on editor close.
+- **Unison Stack audio quality:** Replaced uniform `k/N` initial phases with uncorrelated SplitMix64 phases per oscillator per stacked voice plus free-running LFO phase randomization and subtle slow per-voice analog drift; upgraded `stackDetuneCents` to center-clustered irrational asymmetric spacing with center-weighted RMS-normalized voice gains and wide concave stereo panning; upgraded classic `NL3 UNISON` ensemble to true-stereo allpass-diffused prime-delay taps.
+
+### Changed
+- **Unison Stack UI clarity:** Renamed right unison button to `UNISON STACK` (`NL2 1-24` sub-label; `Ensemble` under `NL3 UNISON`) with `Detune` cross-feed bracket; turning `Stack` above `1` automatically enables `UNISON STACK` (dialing to `1` turns it off); clicking `UNISON STACK` from `1` bumps `Stack` to `4`; dimmed `Stack`/`Spread` knob pointers when bypassed; routed front-panel `Detune` directly to stack detune whenever `UNISON STACK` is active.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added
