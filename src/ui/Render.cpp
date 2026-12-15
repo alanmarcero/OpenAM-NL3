@@ -3,7 +3,9 @@
 #include "Render.h"
 #include "LcdFont.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <utility>
 
 namespace nl3ui
 {
@@ -12,6 +14,21 @@ namespace
 {
 
 constexpr float DEG2RAD = 0.017453292519943295f;
+constexpr int kKeybedFirstMidi = 36;
+constexpr int kKeybedNumKeys = 49;
+constexpr int kKeybedNumWhite = 29;
+constexpr std::array<bool, 12> kKeybedBlack = {
+    false, true, false, true, false, false, true, false, true, false, true, false
+};
+constexpr std::array<float, 12> kKeybedBlackOffset = {
+    0.0f, -0.07f, 0.0f, 0.07f, 0.0f, 0.0f, -0.09f, 0.0f, 0.0f, 0.09f, 0.0f, 0.0f
+};
+
+template <size_t... Is>
+constexpr std::array<uint32_t, sizeof...(Is)> makeIndexArray(std::index_sequence<Is...>)
+{
+    return {static_cast<uint32_t>(Is)...};
+}
 
 // Angle in radians from 12 o'clock (0 = up, negative = CCW left, positive = CW right)
 inline float ledIndexAngleRad(int idx) noexcept
@@ -805,6 +822,299 @@ void drawEditReadoutPill(juce::Graphics &g, juce::Rectangle<float> boundsPx,
     g.setColour(accent ? col::ledGreen : col::inkWhite);
     g.setFont(makeFont(Face::mono, std::min(12.0f, boundsPx.getHeight() * 0.72f)));
     g.drawText(text, boundsPx.reduced(2.0f, 0.0f), juce::Justification::centred, true);
+}
+
+void drawWoodenPitchStick(juce::Graphics &g, juce::Rectangle<float> slot, float normMinus1To1, bool active)
+{
+    // Authentic Clavia horizontal carved Scandinavian beechwood U-saddle Pitch Stick
+    g.setColour(juce::Colour(0xff06070a));
+    g.fillRoundedRectangle(slot.expanded(1.2f), 2.5f);
+    juce::ColourGradient slotGrad(juce::Colour(0xff050608), slot.getX(), slot.getY(),
+                                  juce::Colour(0xff161920), slot.getX(), slot.getBottom(), false);
+    g.setGradientFill(slotGrad);
+    g.fillRoundedRectangle(slot, 2.0f);
+
+    g.setColour(active ? col::amber : juce::Colours::white.withAlpha(0.16f));
+    g.drawRoundedRectangle(slot, 2.0f, active ? 1.2f : 0.85f);
+
+    // Subtle zero-crossing center tick below horizontal slot
+    const float midX = slot.getCentreX();
+    g.setColour(col::inkWhite.withAlpha(0.55f));
+    g.fillRect(midX - 0.8f, slot.getBottom() + 4.0f, 1.6f, 5.0f);
+
+    // Sculpted rectangular Scandinavian beechwood U-saddle block (W:H ~= 1.82:1)
+    const float bend = std::clamp(normMinus1To1, -1.0f, 1.0f);
+    const float woodH = slot.getHeight() - 4.5f;
+    const float woodW = std::min(slot.getWidth() * 0.61f, woodH * 1.82f);
+    const float maxVisualTravel = (slot.getWidth() - woodW) * 0.44f;
+    const float cx = midX + bend * maxVisualTravel;
+    const juce::Rectangle<float> wood(cx - woodW * 0.5f, slot.getCentreY() - woodH * 0.5f, woodW, woodH);
+
+    // Dynamic cast shadow inside dark recessed cutout
+    g.setColour(juce::Colours::black.withAlpha(0.72f));
+    g.fillRoundedRectangle(wood.translated(3.4f - bend * 2.5f, 2.6f), 2.2f);
+
+    // 3D outer side flank depth (toasted beechwood right wall)
+    const float flankW = std::max(3.8f, woodW * 0.11f);
+    juce::ColourGradient flankGrad(juce::Colour(0xff8c5320), wood.getRight() - flankW, wood.getY(),
+                                   juce::Colour(0xff562d0c), wood.getRight(), wood.getBottom(), false);
+    g.setGradientFill(flankGrad);
+    g.fillRoundedRectangle(wood, 2.2f);
+
+    // Concave U-shaped finger saddle top face (raised left & right cheeks, scooped honey-beech valley)
+    const juce::Rectangle<float> face(wood.getX(), wood.getY(), woodW - flankW * 0.65f, woodH);
+    const uint32_t crestHex = active ? 0xfff9ddaau : 0xfff3d196u;
+    const uint32_t valleyHex = active ? 0xffd99a4eu : 0xffcc8c40u;
+    juce::ColourGradient saddleGrad(juce::Colour(0xffe4b069), face.getX(), face.getY(),
+                                    juce::Colour(0xffa76726), face.getRight(), face.getY(), false);
+    saddleGrad.addColour(0.11, juce::Colour(crestHex));
+    saddleGrad.addColour(0.26, juce::Colour(0xffb4732f));
+    saddleGrad.addColour(0.52, juce::Colour(valleyHex));
+    saddleGrad.addColour(0.80, juce::Colour(0xffe6b46c));
+    saddleGrad.addColour(0.91, juce::Colour(crestHex));
+    g.setGradientFill(saddleGrad);
+    g.fillRoundedRectangle(face, 2.0f);
+
+    g.saveState();
+    juce::Path faceClip;
+    faceClip.addRoundedRectangle(face, 2.0f);
+    g.reduceClipRegion(faceClip);
+
+    struct WoodFiber { float u; float bend; float width; bool dark; };
+    static constexpr std::array<WoodFiber, 11> kGrainFibers = {{
+        {-0.22f, 2.2f, 0.90f, true},  {-0.07f, 1.4f, 0.75f, false},
+        { 0.06f, 2.8f, 1.05f, true},  { 0.17f, 1.1f, 0.70f, false},
+        { 0.31f, 3.1f, 0.95f, true},  { 0.46f, 1.9f, 0.80f, false},
+        { 0.58f, 2.5f, 1.05f, true},  { 0.71f, 1.3f, 0.70f, false},
+        { 0.86f, 2.9f, 0.95f, true},  { 1.02f, 1.7f, 0.75f, false},
+        { 1.18f, 2.1f, 0.90f, true},
+    }};
+    std::for_each(kGrainFibers.begin(), kGrainFibers.end(), [&](const WoodFiber &f) {
+        const float x0 = face.getX() + f.u * face.getWidth();
+        g.setColour(f.dark ? juce::Colour(0x286b3610) : juce::Colour(0x1effecc8));
+        juce::Path fiber;
+        fiber.startNewSubPath(x0 - 8.0f, face.getBottom() + 1.0f);
+        fiber.quadraticTo(x0 + f.bend, face.getCentreY(), x0 + 9.0f, face.getY() - 1.0f);
+        g.strokePath(fiber, juce::PathStrokeType(f.width));
+    });
+
+    juce::ColourGradient vertLight(juce::Colour(0x3cfff6e0), face.getX(), face.getY(),
+                                   juce::Colour(0x34461e06), face.getX(), face.getBottom(), false);
+    vertLight.addColour(0.45, juce::Colours::transparentBlack);
+    g.setGradientFill(vertLight);
+    g.fillRect(face);
+
+    juce::Path topLip;
+    topLip.startNewSubPath(face.getX() + 2.0f, face.getY() + 1.5f);
+    topLip.quadraticTo(face.getCentreX(), face.getY() + 3.4f, face.getRight() - 2.0f, face.getY() + 1.5f);
+    g.setColour(juce::Colour(0x74fff6e2));
+    g.strokePath(topLip, juce::PathStrokeType(1.15f));
+    g.restoreState();
+
+    g.setColour(active ? juce::Colour(0xccfcea9au) : juce::Colour(0xb84a260bu));
+    g.drawRoundedRectangle(wood, 2.2f, 0.95f);
+}
+
+void drawStoneModWheel(juce::Graphics &g, juce::Rectangle<float> slot, float norm0To1, bool active)
+{
+    // Authentic Clavia narrow arched pale Swedish stone Modulation Wheel with carved V-notch
+    g.setColour(juce::Colour(0xff050608));
+    g.fillRoundedRectangle(slot.expanded(1.2f), 2.5f);
+    g.setColour(active ? col::amber : juce::Colours::white.withAlpha(0.16f));
+    g.drawRoundedRectangle(slot.expanded(1.2f), 2.5f, active ? 1.2f : 0.85f);
+
+    const juce::Rectangle<float> wheel = slot.reduced(2.2f, 3.0f);
+    const float xL = wheel.getX();
+    const float xR = wheel.getRight();
+    const float yT = wheel.getY();
+    const float yB = wheel.getBottom();
+    const float yM = wheel.getCentreY();
+    const float tipR = wheel.getWidth() * 0.42f;
+
+    juce::Path stonePath;
+    stonePath.startNewSubPath(xL + 2.8f, yT + tipR);
+    stonePath.quadraticTo(xL + wheel.getWidth() * 0.48f, yT - 0.5f, xR - 1.2f, yT + tipR);
+    stonePath.lineTo(xR - 0.8f, yB - tipR);
+    stonePath.quadraticTo(xL + wheel.getWidth() * 0.48f, yB + 0.5f, xL + 2.8f, yB - tipR);
+    stonePath.quadraticTo(xL - 1.3f, yM, xL + 2.8f, yT + tipR);
+    stonePath.closeSubPath();
+
+    g.setColour(juce::Colour(0xb0000000));
+    g.fillPath(stonePath, juce::AffineTransform::translation(1.4f, 0.8f));
+
+    g.saveState();
+    g.reduceClipRegion(stonePath);
+
+    const uint32_t crownHex = active ? 0xffeaece8u : 0xffdfe2ddu;
+    juce::ColourGradient cylGrad(juce::Colour(0xff7b7f7d), xL, yT,
+                                 juce::Colour(0xff666a68), xL, yB, false);
+    cylGrad.addColour(0.14, juce::Colour(0xffc5c8c3));
+    cylGrad.addColour(0.38, juce::Colour(crownHex));
+    cylGrad.addColour(0.68, juce::Colour(0xffc2c6c1));
+    cylGrad.addColour(0.88, juce::Colour(0xff999d99));
+    g.setGradientFill(cylGrad);
+    g.fillRect(wheel.expanded(2.0f));
+
+    juce::ColourGradient rimGrad(juce::Colour(0x38ffffff), xL, yM,
+                                 juce::Colour(0x58242827), xR, yM, false);
+    rimGrad.addColour(0.36, juce::Colour(0x46ffffff));
+    rimGrad.addColour(0.65, juce::Colours::transparentWhite);
+    g.setGradientFill(rimGrad);
+    g.fillRect(wheel.expanded(2.0f));
+
+    const float clamped = std::clamp(norm0To1, 0.0f, 1.0f);
+    const float scrollY = (1.0f - clamped) * 72.0f;
+    static constexpr auto kSpeckIndices = makeIndexArray(std::make_index_sequence<96>{});
+    std::for_each(kSpeckIndices.begin(), kSpeckIndices.end(), [&](uint32_t idx) {
+        const uint32_t h = idx * 747796405u + 2891336453u;
+        const float fx = static_cast<float>(h & 255u) / 255.0f;
+        const float fy = static_cast<float>((h >> 8) & 255u) / 255.0f;
+        const float sx = xL + 1.0f + fx * (wheel.getWidth() - 2.0f);
+        const float sy = yT + std::fmod(fy * wheel.getHeight() + scrollY, wheel.getHeight());
+        const uint32_t kind = (h >> 16) & 3u;
+        const juce::Colour speck = (kind == 0u) ? juce::Colour(0x4c3e4240)
+                                 : (kind == 1u) ? juce::Colour(0x58f7f9f5)
+                                                : juce::Colour(0x406e7270);
+        g.setColour(speck);
+        const float sz = (h & 0x40000u) ? 1.55f : 1.0f;
+        g.fillEllipse(sx, sy, sz, sz);
+    });
+
+    const float topY = slot.getY() + 16.0f;
+    const float botY = slot.getBottom() - 16.0f;
+    const float ny = botY - clamped * (botY - topY);
+    const float notchX = xL + 2.5f;
+    const float notchW = wheel.getWidth() - 5.0f;
+
+    g.setColour(juce::Colour(0x64626664));
+    g.fillRoundedRectangle(notchX - 0.5f, ny - 2.3f, notchW + 1.0f, 1.1f, 0.55f);
+    g.setColour(juce::Colour(0xc4424644));
+    g.fillRoundedRectangle(notchX, ny - 1.3f, notchW, 2.0f, 0.95f);
+    g.setColour(juce::Colour(0xe0f7f9f5));
+    g.fillRoundedRectangle(notchX, ny + 0.8f, notchW, 1.2f, 0.6f);
+
+    juce::ColourGradient topAO(juce::Colour(0x98000000), xL, yT, juce::Colours::transparentBlack, xL, yT + 10.0f, false);
+    g.setGradientFill(topAO);
+    g.fillRect(xL - 2.0f, yT, wheel.getWidth() + 4.0f, 11.0f);
+    juce::ColourGradient botAO(juce::Colours::transparentBlack, xL, yB - 10.0f, juce::Colour(0x98000000), xL, yB, false);
+    g.setGradientFill(botAO);
+    g.fillRect(xL - 2.0f, yB - 11.0f, wheel.getWidth() + 4.0f, 11.0f);
+    g.restoreState();
+
+    g.setColour(juce::Colour(0x88242826));
+    g.strokePath(stonePath, juce::PathStrokeType(0.85f));
+}
+
+juce::Rectangle<float> keybedBlackKeyRectPx(juce::Rectangle<float> keybedPx, int keyIndex0to48, int whiteIndexBefore) noexcept
+{
+    const float wkW = keybedPx.getWidth() / static_cast<float>(kKeybedNumWhite);
+    const float bkW = wkW * 0.62f;
+    const float bkH = keybedPx.getHeight() * 0.61f;
+    const float offset = kKeybedBlackOffset[static_cast<size_t>(keyIndex0to48 % 12)] * wkW;
+    return {keybedPx.getX() + static_cast<float>(whiteIndexBefore) * wkW - bkW * 0.5f + offset,
+            keybedPx.getY(), bkW, bkH};
+}
+
+void drawPlayableKeybed(juce::Graphics &g, juce::Rectangle<float> keybedPx, uint64_t heldLo, uint64_t heldHi)
+{
+    const float wkW = keybedPx.getWidth() / static_cast<float>(kKeybedNumWhite);
+    auto isHeld = [&](int midi) -> bool {
+        return (midi < 64) ? ((heldLo & (1ULL << midi)) != 0)
+                           : ((heldHi & (1ULL << (midi - 64))) != 0);
+    };
+
+    static constexpr auto kKeyIndices = makeIndexArray(std::make_index_sequence<kKeybedNumKeys>{});
+
+    // 1. Sculpted semi-weighted warm-ivory white keys
+    int whiteIdx = 0;
+    std::for_each(kKeyIndices.begin(), kKeyIndices.end(), [&](uint32_t i) {
+        const int note = kKeybedFirstMidi + static_cast<int>(i);
+        if (kKeybedBlack[static_cast<size_t>(note % 12)])
+            return;
+
+        const bool held = isHeld(note);
+        const juce::Rectangle<float> r(keybedPx.getX() + static_cast<float>(whiteIdx) * wkW + 0.5f,
+                                       keybedPx.getY(), wkW - 1.2f, keybedPx.getHeight());
+        const juce::Colour topC(held ? 0xffeae2da : 0xfffdfbf6);
+        const juce::Colour midC(held ? 0xffdfd5cb : 0xfff3efe5);
+        const juce::Colour botC(held ? 0xffc8bcb2 : 0xffddd7c9);
+
+        juce::ColourGradient kg(topC, r.getX(), r.getY(), botC, r.getX(), r.getBottom(), false);
+        kg.addColour(0.84, midC);
+        g.setGradientFill(kg);
+        g.fillRoundedRectangle(r, 2.8f);
+
+        g.setColour(juce::Colours::white.withAlpha(held ? 0.14f : 0.36f));
+        g.drawLine(r.getX() + 1.0f, r.getY() + 2.0f, r.getX() + 1.0f, r.getBottom() - 4.0f, 0.85f);
+
+        g.setColour(juce::Colour(0xff23252a).withAlpha(0.55f));
+        g.drawRoundedRectangle(r, 2.8f, 0.75f);
+
+        if (held) {
+            juce::ColourGradient pressGlow(col::chassisRed.withAlpha(0.18f), r.getX(), r.getBottom() - 42.0f,
+                                           col::ledRed.withAlpha(0.0f), r.getX(), r.getY() + 12.0f, false);
+            g.setGradientFill(pressGlow);
+            g.fillRoundedRectangle(r, 2.8f);
+            g.setColour(col::ledRed.withAlpha(0.88f));
+            g.fillRoundedRectangle(r.getX() + 4.0f, r.getBottom() - 7.5f, r.getWidth() - 8.0f, 3.4f, 1.6f);
+        }
+
+        if (note % 12 == 0) {
+            const int oct = (note / 12) - 1;
+            g.setFont(makeFont(Face::mono, 10.0f));
+            g.setColour(held ? col::chassisRed : juce::Colour(0xff6b655c));
+            g.drawText("C" + juce::String(oct),
+                       juce::Rectangle<float>(r.getX(), r.getBottom() - 25.0f, r.getWidth(), 14.0f),
+                       juce::Justification::centred, false);
+        }
+        ++whiteIdx;
+    });
+
+    // Overhang cast shadow along top of white keys
+    juce::ColourGradient topShadow(juce::Colours::black.withAlpha(0.50f), 0.0f, keybedPx.getY(),
+                                   juce::Colours::transparentBlack, 0.0f, keybedPx.getY() + 16.0f, false);
+    g.setGradientFill(topShadow);
+    g.fillRect(keybedPx.getX(), keybedPx.getY(), keybedPx.getWidth(), 16.0f);
+
+    // 2. Sculpted beveled ebony black keys with authentic Fatar offsets
+    whiteIdx = 0;
+    std::for_each(kKeyIndices.begin(), kKeyIndices.end(), [&](uint32_t i) {
+        const int keyIdx = static_cast<int>(i);
+        const int note = kKeybedFirstMidi + keyIdx;
+        if (!kKeybedBlack[static_cast<size_t>(note % 12)]) {
+            ++whiteIdx;
+            return;
+        }
+
+        const bool held = isHeld(note);
+        const juce::Rectangle<float> r = keybedBlackKeyRectPx(keybedPx, keyIdx, whiteIdx);
+
+        g.setColour(juce::Colours::black.withAlpha(held ? 0.36f : 0.60f));
+        g.fillRoundedRectangle(r.translated(held ? 1.5f : 3.2f, held ? 2.5f : 4.5f), 2.8f);
+
+        juce::ColourGradient bg(juce::Colour(held ? 0xff46161b : 0xff2c303a), r.getX(), r.getY(),
+                                juce::Colour(held ? 0xff22090c : 0xff0d0f14), r.getX(), r.getBottom(), false);
+        bg.addColour(0.75, juce::Colour(held ? 0xff321014 : 0xff161920));
+        g.setGradientFill(bg);
+        g.fillRoundedRectangle(r, 2.6f);
+
+        const juce::Rectangle<float> topFace = r.reduced(3.4f, 0.0f).withTrimmedTop(2.0f).withTrimmedBottom(12.0f);
+        juce::ColourGradient topG(juce::Colour(held ? 0xff5a1d24 : 0xff3b404c), topFace.getX(), topFace.getY(),
+                                  juce::Colour(held ? 0xff381217 : 0xff1f222a), topFace.getX(), topFace.getBottom(), false);
+        g.setGradientFill(topG);
+        g.fillRoundedRectangle(topFace, 1.8f);
+
+        g.setColour(juce::Colours::white.withAlpha(held ? 0.14f : 0.24f));
+        g.drawHorizontalLine(static_cast<int>(r.getBottom() - 10.5f), r.getX() + 4.0f, r.getRight() - 4.0f);
+
+        if (held) {
+            g.setColour(col::ledRed.withAlpha(0.92f));
+            g.fillRoundedRectangle(r.getX() + 4.5f, r.getBottom() - 6.8f, r.getWidth() - 9.0f, 2.8f, 1.3f);
+        }
+
+        g.setColour(juce::Colours::black.withAlpha(0.88f));
+        g.drawRoundedRectangle(r, 2.6f, 0.9f);
+    });
 }
 
 } // namespace nl3ui

@@ -197,8 +197,66 @@ void drawChassisBase(juce::Graphics &g)
     drawLabel(g, "ADVANCED SUBTRACTIVE SYNTHESIZER", {376.0f, 179.3f}, 2.15f,
               col::inkWhite.withAlpha(0.92f), Face::michroma, juce::Justification::centredRight, 120.0f);
 
+    // Authentic Nord Lead 3 lower left-hand cheek overlay: dark slate Lexan + diagonal Signal Red lower-left bevel
+    {
+        juce::Path cheekLexan;
+        constexpr float x0 = 24.0f;
+        constexpr float x1 = 264.0f;
+        constexpr float y0 = 770.0f;
+        constexpr float yDiagLeft = 928.0f;
+        constexpr float yDiagRight = 980.0f;
+        constexpr float r = 7.5f;
+
+        cheekLexan.startNewSubPath(x0 + r, y0);
+        cheekLexan.lineTo(x1 - r, y0);
+        cheekLexan.quadraticTo(x1, y0, x1, y0 + r);
+        cheekLexan.lineTo(x1, yDiagRight - r);
+        cheekLexan.quadraticTo(x1, yDiagRight, x1 - r, yDiagRight - 1.5f);
+        cheekLexan.lineTo(x0 + r, yDiagLeft + 1.5f);
+        cheekLexan.quadraticTo(x0, yDiagLeft, x0, yDiagLeft - r);
+        cheekLexan.lineTo(x0, y0 + r);
+        cheekLexan.quadraticTo(x0, y0, x0 + r, y0);
+        cheekLexan.closeSubPath();
+
+        g.setColour(col::slateBorder);
+        g.strokePath(cheekLexan, juce::PathStrokeType(2.2f));
+        juce::ColourGradient cheekGrad(col::slateDark.brighter(0.06f), x0, y0,
+                                       col::slateDeep, x0, yDiagRight, false);
+        g.setGradientFill(cheekGrad);
+        g.fillPath(cheekLexan);
+
+        g.setColour(juce::Colours::white.withAlpha(0.09f));
+        g.strokePath(cheekLexan, juce::PathStrokeType(0.95f));
+
+        // Staggered Pitch Stick & Mod Wheel silkscreen labels
+        g.setFont(makeFont(Face::archivoBold, 11.2f));
+        g.setColour(col::inkWhite);
+        g.drawText("Pitch Stick", juce::Rectangle<float>(PITCH_STICK_X, 782.0f, PITCH_STICK_W, 15.0f),
+                   juce::Justification::centred, false);
+        g.setFont(makeFont(Face::archivoBold, 10.6f));
+        g.drawText("Mod Wheel", juce::Rectangle<float>(MOD_WHEEL_X - 25.0f, 806.0f, MOD_WHEEL_W + 50.0f, 15.0f),
+                   juce::Justification::centred, false);
+    }
+
+    // Obsidian keybed tray + bent Signal Red overhang lip + deep crimson velvet felt strip
+    {
+        const juce::Rectangle<float> tray(KEYBED_X - 4.0f, 770.0f, KEYBED_W + 8.0f, 212.0f);
+        g.setColour(juce::Colour(0xff0a0b0e));
+        g.fillRect(tray);
+
+        juce::ColourGradient redLip(col::chassisRedHi, 0.0f, 770.0f,
+                                    col::chassisEdge, 0.0f, 778.0f, false);
+        g.setGradientFill(redLip);
+        g.fillRect(tray.getX(), 770.0f, tray.getWidth(), 7.5f);
+
+        juce::ColourGradient felt(juce::Colour(0xff3e0408), 0.0f, KEYBED_Y - 6.0f,
+                                  juce::Colour(0xff9c121b), 0.0f, KEYBED_Y, false);
+        g.setGradientFill(felt);
+        g.fillRect(KEYBED_X, KEYBED_Y - 6.0f, KEYBED_W, 6.0f);
+    }
+
     // Corner recessed Phillips chassis screws (subtle hardware grounding)
-    const juce::Point<float> screws[4] = {{2.8f, 5.2f}, {436.2f, 5.2f}, {2.8f, 177.8f}, {436.2f, 177.8f}};
+    const juce::Point<float> screws[4] = {{2.8f, 5.2f}, {436.2f, 5.2f}, {2.8f, 231.5f}, {436.2f, 231.5f}};
     for (const auto &sc : screws) {
         const auto c = pt(sc.x, sc.y);
         const float sr = px(1.65f);

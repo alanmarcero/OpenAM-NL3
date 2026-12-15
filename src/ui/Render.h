@@ -82,4 +82,10 @@ void drawEditMiniKnob(juce::Graphics &g, juce::Rectangle<float> boundsPx, float 
 void drawEditReadoutPill(juce::Graphics &g, juce::Rectangle<float> boundsPx,
                          const juce::String &text, bool accent = false);
 
+// Authentic Clavia lower performance deck: Wooden Pitch Stick, Stone Mod Wheel, and 49-key Fatar Keybed (logical px)
+void drawWoodenPitchStick(juce::Graphics &g, juce::Rectangle<float> slotPx, float normMinus1To1, bool active);
+void drawStoneModWheel(juce::Graphics &g, juce::Rectangle<float> slotPx, float norm0To1, bool active);
+void drawPlayableKeybed(juce::Graphics &g, juce::Rectangle<float> keybedPx, uint64_t heldLo, uint64_t heldHi);
+juce::Rectangle<float> keybedBlackKeyRectPx(juce::Rectangle<float> keybedPx, int keyIndex0to48, int whiteIndexBefore) noexcept;
+
 } // namespace nl3ui

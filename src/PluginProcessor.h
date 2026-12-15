@@ -33,6 +33,10 @@ struct UiTelemetry
     float morphAtouch = 0.0f;
     float morphVelocity = 0.0f;
     float morphKeyboard = 0.0f;
+    float modWheel = 0.0f;
+    float pitchStick = 0.0f;
+    uint64_t heldNotesLo = 0;
+    uint64_t heldNotesHi = 0;
     int arpMaskStep = 0;
     int lastPlayedNote = 60;
     bool chordLearning = false;
@@ -113,6 +117,10 @@ public:
     uint8_t getSectionMuteMask() const noexcept { return sectionMuteMask_.load(std::memory_order_relaxed); }
     void toggleSectionMuteBit(uint8_t bit);
     void triggerAuditionNote(bool down, int midiNote = 60);
+    void uiNoteOn(int midiNote, int velocity = 100);
+    void uiNoteOff(int midiNote);
+    void uiSetPitchStick(float normMinus1To1);
+    void uiSetModWheel(float norm0To1);
     void sendPanic();
 
     // User folder I/O (Documents/OpenAM-NL3/Programs + sibling NL3 SysEx/), overridable for isolated tests
@@ -153,6 +161,10 @@ private:
         CMD_MUTE_MASK,
         CMD_AUDITION_ON,
         CMD_AUDITION_OFF,
+        CMD_UI_NOTE_ON,
+        CMD_UI_NOTE_OFF,
+        CMD_UI_PITCH_BEND,
+        CMD_UI_MOD_WHEEL,
         CMD_RELEASE_ALL,
         CMD_PANIC
     };
@@ -163,6 +175,7 @@ private:
         int arg1 = 0;
         int arg2 = 0;
         std::array<int8_t, nl3::MAX_CHORD_NOTES> chord = {};
+        float fval = 0.0f;
     };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -221,6 +234,10 @@ private:
     std::atomic<float> telAtouch_{0.0f};
     std::atomic<float> telVel_{0.0f};
     std::atomic<float> telKbd_{0.5f};
+    std::atomic<float> telModWheel_{0.0f};
+    std::atomic<float> telPitchStick_{0.0f};
+    std::atomic<uint64_t> telHeldNotesLo_{0};
+    std::atomic<uint64_t> telHeldNotesHi_{0};
     std::atomic<int> telArpMaskStep_{0};
     std::atomic<int> telLastNote_{60};
     std::atomic<bool> telChordLearning_{false};
