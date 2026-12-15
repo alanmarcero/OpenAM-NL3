@@ -7,6 +7,7 @@
 #include "Nl3Params.h"
 #include "Nl3Program.h"
 #include "Nl3Syx.h"
+#include "suite/LastSessionState.h"
 #include "suite/MidiCcMapping.h"
 
 #include <array>
@@ -42,7 +43,7 @@ class OpenAmNl3Processor final : public juce::AudioProcessor
 {
 public:
     OpenAmNl3Processor();
-    ~OpenAmNl3Processor() override = default;
+    ~OpenAmNl3Processor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -127,6 +128,10 @@ public:
     std::atomic<int> uiPage{0};       // 0 = FRONT, 1 = EDIT
     std::atomic<int> editSubTab{0};   // 0 = Osc/Filt/Amp, 1 = Morph Matrix, 2 = Voice/Arp/Chord/Global
     std::atomic<float> windowScale{0.75f};
+    std::atomic<bool> windowScaleSet{false};
+
+    void markSessionStateDirty() noexcept { lastSession_.markDirty(); }
+    suite::LastSessionState &lastSessionForTesting() noexcept { return lastSession_; }
 
     UiTelemetry getTelemetry() const noexcept;
     uint32_t programRevision() const noexcept { return programRevision_.load(std::memory_order_relaxed); }
@@ -220,6 +225,10 @@ private:
     std::atomic<int> telLastNote_{60};
     std::atomic<bool> telChordLearning_{false};
     std::atomic<bool> telStackLearning_{false};
+    std::atomic<bool> pendingFullSync_{false};
+
+    static constexpr int HOST_PROGRAMS = 512;
+    suite::LastSessionState lastSession_{*this, "OpenAM-NL3"};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmNl3Processor)
 };

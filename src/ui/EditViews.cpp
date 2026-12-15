@@ -94,6 +94,7 @@ void EditViewsPanel::setActiveTab(int tabIndex)
         return;
     activeTab_ = next;
     proc_.editSubTab.store(next, std::memory_order_relaxed);
+    proc_.markSessionStateDirty();
     hoveredCtrl_ = -1;
     hoveredAction_ = -1;
     rebuildLayout();
