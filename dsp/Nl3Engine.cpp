@@ -1327,6 +1327,20 @@ EngineTelemetry Nl3Engine::getTelemetry() const noexcept
     t.morphAtouch = static_cast<float>(effectiveMorph3Source());
     t.morphVelocity = static_cast<float>(lastVelocity01_);
     t.morphKeyboard = static_cast<float>(lastKbdMorph_);
+    t.rawModWheel = static_cast<float>(wheel_);
+    t.rawPitchBend = static_cast<float>(pitchBend_);
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    int noteIdx = 0;
+    std::for_each(physicalKeyDown_.begin(), physicalKeyDown_.end(), [&](bool down) {
+        if (down && noteIdx < 64)
+            lo |= (1ULL << noteIdx);
+        if (down && noteIdx >= 64)
+            hi |= (1ULL << (noteIdx - 64));
+        ++noteIdx;
+    });
+    t.heldNotesLo = lo;
+    t.heldNotesHi = hi;
     t.arpMaskStep = arp_.currentMaskStep();
     t.lastPlayedNote = lastPlayedNote_;
     t.chordLearning = chordLearnActive_;

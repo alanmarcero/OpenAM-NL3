@@ -7,12 +7,25 @@
 namespace nl3ui
 {
 
-// Exact physical faceplate reference: 439.0 x 183.0 mm -> 1840 x 768 logical px (1:1), opens at 0.75x (1380 x 576).
+// Exact physical faceplate reference: 439.0 x 183.0 mm upper panel + 53.0 mm lower keyboard/cheek deck -> 1840 x 990 logical px (1:1).
 inline constexpr float FACE_W_MM = 439.0f;
-inline constexpr float FACE_H_MM = 183.0f;
+inline constexpr float FACE_H_MM = 236.2f;
 inline constexpr int PANEL_W = 1840;
-inline constexpr int PANEL_H = 768;
+inline constexpr int PANEL_H = 990;
 inline constexpr float MM = static_cast<float>(PANEL_W) / FACE_W_MM; // ~4.191344 px/mm
+
+inline constexpr float PITCH_STICK_X = 50.0f;
+inline constexpr float PITCH_STICK_Y = 802.0f;
+inline constexpr float PITCH_STICK_W = 108.0f;
+inline constexpr float PITCH_STICK_H = 40.0f;
+inline constexpr float MOD_WHEEL_X = 201.0f;
+inline constexpr float MOD_WHEEL_Y = 826.0f;
+inline constexpr float MOD_WHEEL_W = 26.0f;
+inline constexpr float MOD_WHEEL_H = 134.0f;
+inline constexpr float KEYBED_X = 280.0f;
+inline constexpr float KEYBED_Y = 784.0f;
+inline constexpr float KEYBED_W = 1536.0f;
+inline constexpr float KEYBED_H = 194.0f;
 
 inline float px(float mm) noexcept { return mm * MM; }
 inline juce::Point<float> pt(float xMm, float yMm) noexcept { return {xMm * MM, yMm * MM}; }

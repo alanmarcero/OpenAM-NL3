@@ -4,6 +4,8 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "PatchFolderIO.h"
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <iostream>
 #include <set>
@@ -172,6 +174,64 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         juce::Graphics tg(testImg);
         ed.paintEntireComponent(tg, false);
     }
+
+    // 8. Authentic Clavia Wooden Pitch Stick, Stone Mod Wheel, and 49-key Fatar Keybed interaction checks
+    ed.setSize(nl3ui::PANEL_W, nl3ui::PANEL_H);
+    auto makeMouse = [&](juce::Point<float> pos,
+                         juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier) {
+        const auto src = juce::Desktop::getInstance().getMainMouseSource();
+        return juce::MouseEvent(src, pos, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                &ed, &ed, juce::Time::getCurrentTime(), pos,
+                                juce::Time::getCurrentTime(), 1, false);
+    };
+
+    // 8a. Pitch Stick zero-dead-zone exponential drag + spring-return on mouseUp & focusLost
+    const auto stickSlot = OpenAmNl3Editor::pitchStickSlotPx();
+    ed.mouseDown(makeMouse({stickSlot.getCentreX() + 4.0f, stickSlot.getCentreY()}));
+    const float microBend = proc.getTelemetry().pitchStick;
+    check(microBend > 0.02f && microBend < 0.25f, "Pitch Stick has zero dead zone and fine center vibrato slope");
+    ed.mouseDrag(makeMouse({stickSlot.getCentreX() + 42.0f, stickSlot.getCentreY()}));
+    check(proc.getTelemetry().pitchStick > 0.95f, "Pitch Stick full right drag reaches +1.0");
+    ed.mouseDrag(makeMouse({stickSlot.getCentreX() - 42.0f, stickSlot.getCentreY()}));
+    check(proc.getTelemetry().pitchStick < -0.95f, "Pitch Stick full left drag reaches -1.0");
+    ed.mouseUp(makeMouse({stickSlot.getCentreX() - 42.0f, stickSlot.getCentreY()}));
+    check(std::abs(proc.getTelemetry().pitchStick) < 0.001f, "Pitch Stick springs back to exact 0.0 on mouseUp");
+    ed.mouseDown(makeMouse({stickSlot.getCentreX() + 30.0f, stickSlot.getCentreY()}));
+    ed.focusLost(juce::Component::focusChangedDirectly);
+    check(std::abs(proc.getTelemetry().pitchStick) < 0.001f, "Pitch Stick springs back to 0.0 on focusLost");
+
+    // 8b. Stone Mod Wheel 1:1 drag, hold position, mouse-wheel accumulation, and double-click reset
+    const auto wheelSlot = OpenAmNl3Editor::modWheelSlotPx();
+    ed.mouseDown(makeMouse({wheelSlot.getCentreX(), wheelSlot.getY() + 16.0f}));
+    ed.mouseUp(makeMouse({wheelSlot.getCentreX(), wheelSlot.getY() + 16.0f}));
+    check(proc.getTelemetry().modWheel > 0.98f, "Stone Mod Wheel top click maps 1:1 to 1.0 and holds position");
+    ed.mouseDoubleClick(makeMouse(wheelSlot.getCentre()));
+    check(std::abs(proc.getTelemetry().modWheel) < 0.001f, "Stone Mod Wheel double-click resets to 0.0");
+    juce::MouseWheelDetails wd{};
+    wd.deltaY = 1.0f;
+    ed.mouseWheelMove(makeMouse(wheelSlot.getCentre(), juce::ModifierKeys()), wd);
+    ed.mouseWheelMove(makeMouse(wheelSlot.getCentre(), juce::ModifierKeys()), wd);
+    check(std::abs(proc.getTelemetry().modWheel - 0.10f) < 0.005f, "Stone Mod Wheel scroll accumulates ticks");
+    ed.mouseDoubleClick(makeMouse(wheelSlot.getCentre()));
+
+    // 8c. All 49 keys (white + Fatar-offset black keys) press, light up, and release cleanly
+    const std::array<int, 49> allKeys = [&] {
+        std::array<int, 49> a{};
+        std::generate(a.begin(), a.end(), [n = 0]() mutable { return n++; });
+        return a;
+    }();
+    std::for_each(allKeys.begin(), allKeys.end(), [&](int k) {
+        const auto pt = OpenAmNl3Editor::keyCenterPx(k);
+        const int midi = 36 + k;
+        ed.mouseDown(makeMouse(pt));
+        const auto t = proc.getTelemetry();
+        const bool lit = (midi < 64) ? ((t.heldNotesLo & (1ULL << midi)) != 0)
+                                     : ((t.heldNotesHi & (1ULL << (midi - 64))) != 0);
+        check(lit, "Keybed press activates MIDI note " + juce::String(midi));
+        ed.mouseUp(makeMouse(pt));
+    });
+    const auto clearedTel = proc.getTelemetry();
+    check(clearedTel.heldNotesLo == 0 && clearedTel.heldNotesHi == 0, "Keybed release leaves zero hung notes");
 }
 
 } // namespace
@@ -206,6 +266,10 @@ int main(int argc, char **argv)
         proc.selectBankAndSlot(0, 0);
         ed.setMorphAssignModeForSnapshot(-1);
         ed.setDemoPulseLevels(0.95f, 0.45f, 0.80f, 0.0f);
+        // Subtle live Cm9 chord + slightly engaged Stone Mod Wheel for clean hardware preview
+        const uint64_t previewChordLo = (1ULL << 48) | (1ULL << 55) | (1ULL << 58) | (1ULL << 62);
+        const uint64_t previewChordHi = (1ULL << (67 - 64));
+        ed.setDemoControllersForSnapshot(0.0f, 0.36f, previewChordLo, previewChordHi);
         ed.setLcdOverride({}, {});
         ed.setActivePage(0);
 
@@ -256,6 +320,7 @@ int main(int argc, char **argv)
         proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_ATOUCH, nl3::MS_LFO1_AMT), 55);
 
         ed.setDemoPulseLevels(1.0f, 0.85f, 0.95f, 1.0f);
+        ed.setDemoControllersForSnapshot(0.26f, 0.64f, previewChordLo, previewChordHi);
         ed.setMorphAssignModeForSnapshot(nl3::MORPH_WHEEL);
         ed.setLcdOverride("Whl: Flt1 +46", "Stack: 8 Voices");
         ed.setActivePage(0);

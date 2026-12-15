@@ -6,6 +6,7 @@
 #include "TipsText.h"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace
 {
@@ -68,6 +69,34 @@ const juce::Rectangle<float> LCD_BEZEL_MM{226.0f, 13.6f, 76.8f, 29.4f};
 const juce::Point<float> ROTARY_DIAL_MM{317.8f, 44.0f};
 const juce::Rectangle<float> PITCH_7SEG_MM{204.2f, 77.6f, 21.0f, 10.8f};
 
+constexpr int kFirstKeyMidi = 36;
+constexpr int kNumKeys = 49;
+constexpr int kNumWhiteKeys = 29;
+constexpr std::array<bool, 12> kIsBlack = {
+    false, true, false, true, false, false, true, false, true, false, true, false
+};
+constexpr std::array<int, 24> kQwertyKeys = {
+    'Z', 'S', 'X', 'D', 'C', 'V', 'G', 'B', 'H', 'N', 'J', 'M',
+    'Q', '2', 'W', '3', 'E', 'R', '5', 'T', '6', 'Y', '7', 'U'
+};
+
+template <size_t... Is>
+constexpr std::array<int, sizeof...(Is)> makeKeyIndices(std::index_sequence<Is...>) noexcept
+{
+    return {static_cast<int>(Is)...};
+}
+
+constexpr auto kAllKeyIndices = makeKeyIndices(std::make_index_sequence<kNumKeys>{});
+
+// Authentic Clavia zero-dead-zone exponential pitch-stick transfer curve
+float applyNordPitchStickCurve(float linearNorm) noexcept
+{
+    const float c = std::clamp(linearNorm, -1.0f, 1.0f);
+    const float a = std::abs(c);
+    const float curved = 0.45f * a + 0.55f * a * a;
+    return (c < 0.0f) ? -curved : curved;
+}
+
 } // namespace
 
 OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
@@ -84,6 +113,7 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
                  })
 {
     setLookAndFeel(&look_);
+    setWantsKeyboardFocus(true);
     tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
 
     buildControlDefs();
@@ -112,10 +142,7 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
 
 OpenAmNl3Editor::~OpenAmNl3Editor()
 {
-    if (auditionNoteHeld_) {
-        auditionNoteHeld_ = false;
-        proc_.triggerAuditionNote(false, 60);
-    }
+    releaseAllPerformanceInputs();
     stopTimer();
     setLookAndFeel(nullptr);
 }
@@ -520,13 +547,14 @@ void OpenAmNl3Editor::paint(juce::Graphics &g)
     // Draw cached static faceplate cleanly mapped to current window bounds
     g.drawImage(bgCache_, getLocalBounds().toFloat());
 
-    // Switch into logical 1840x768 coordinate space for all dynamic hardware renderers
+    // Switch into logical 1840x990 coordinate space for all dynamic hardware renderers
     juce::Graphics::ScopedSaveState ss(g);
     g.addTransform(juce::AffineTransform::scale(panelScale));
 
     paintDynamicTopBar(g);
     if (uiPage_ == 0)
         paintDynamicFrontBody(g);
+    paintDynamicPerformanceDeck(g);
 }
 
 void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g)
@@ -766,6 +794,134 @@ void OpenAmNl3Editor::paintDynamicFrontBody(juce::Graphics &g)
     }
 }
 
+void OpenAmNl3Editor::paintDynamicPerformanceDeck(juce::Graphics &g)
+{
+    const auto tel = proc_.getTelemetry();
+    const float pitchVal = frozenSnapshot_ ? demoPitch_ : tel.pitchStick;
+    const float modVal = frozenSnapshot_ ? demoMod_ : tel.modWheel;
+    const uint64_t heldLo = frozenSnapshot_ ? demoNotesLo_ : tel.heldNotesLo;
+    const uint64_t heldHi = frozenSnapshot_ ? demoNotesHi_ : tel.heldNotesHi;
+
+    nl3ui::drawWoodenPitchStick(g, pitchStickSlotPx(), pitchVal,
+                                hoveredPitch_ || dragKind_ == DragKind::PitchStick);
+    nl3ui::drawStoneModWheel(g, modWheelSlotPx(), modVal,
+                             hoveredMod_ || dragKind_ == DragKind::ModWheel);
+    nl3ui::drawPlayableKeybed(g, {nl3ui::KEYBED_X, nl3ui::KEYBED_Y, nl3ui::KEYBED_W, nl3ui::KEYBED_H},
+                              heldLo, heldHi);
+}
+
+juce::Rectangle<float> OpenAmNl3Editor::pitchStickSlotPx() noexcept
+{
+    return {nl3ui::PITCH_STICK_X, nl3ui::PITCH_STICK_Y, nl3ui::PITCH_STICK_W, nl3ui::PITCH_STICK_H};
+}
+
+juce::Rectangle<float> OpenAmNl3Editor::modWheelSlotPx() noexcept
+{
+    return {nl3ui::MOD_WHEEL_X, nl3ui::MOD_WHEEL_Y, nl3ui::MOD_WHEEL_W, nl3ui::MOD_WHEEL_H};
+}
+
+juce::Point<float> OpenAmNl3Editor::keyCenterPx(int key0to48) noexcept
+{
+    const int clampedKey = std::clamp(key0to48, 0, kNumKeys - 1);
+    const juce::Rectangle<float> kb{nl3ui::KEYBED_X, nl3ui::KEYBED_Y, nl3ui::KEYBED_W, nl3ui::KEYBED_H};
+    const float wkW = kb.getWidth() / static_cast<float>(kNumWhiteKeys);
+    int whiteIdx = 0;
+    juce::Point<float> result = kb.getCentre();
+    std::for_each(kAllKeyIndices.begin(), kAllKeyIndices.end(), [&](int k) {
+        const bool black = kIsBlack[static_cast<size_t>(k % 12)];
+        if (k == clampedKey) {
+            result = black
+                ? nl3ui::keybedBlackKeyRectPx(kb, k, whiteIdx).getCentre()
+                : juce::Point<float>(kb.getX() + (static_cast<float>(whiteIdx) + 0.5f) * wkW,
+                                     kb.getY() + kb.getHeight() * 0.80f);
+        }
+        if (!black)
+            ++whiteIdx;
+    });
+    return result;
+}
+
+int OpenAmNl3Editor::hitKeybedNote(juce::Point<float> pxPt, int &outVel) noexcept
+{
+    const juce::Rectangle<float> kb{nl3ui::KEYBED_X, nl3ui::KEYBED_Y, nl3ui::KEYBED_W, nl3ui::KEYBED_H};
+    if (!kb.contains(pxPt))
+        return -1;
+
+    const float wkW = kb.getWidth() / static_cast<float>(kNumWhiteKeys);
+    int foundNote = -1;
+    int whiteIdx = 0;
+
+    // Test black keys first since they overlap the upper portion of white keys
+    std::for_each(kAllKeyIndices.begin(), kAllKeyIndices.end(), [&](int k) {
+        const bool black = kIsBlack[static_cast<size_t>(k % 12)];
+        if (!black) {
+            ++whiteIdx;
+            return;
+        }
+        if (foundNote < 0 && nl3ui::keybedBlackKeyRectPx(kb, k, whiteIdx).contains(pxPt)) {
+            foundNote = kFirstKeyMidi + k;
+            const float frac = std::clamp((pxPt.y - kb.getY()) / std::max(1.0f, kb.getHeight() * 0.61f), 0.0f, 1.0f);
+            outVel = std::clamp(static_cast<int>(std::lround(44.0f + frac * 83.0f)), 1, 127);
+        }
+    });
+    if (foundNote >= 0)
+        return foundNote;
+
+    whiteIdx = 0;
+    std::for_each(kAllKeyIndices.begin(), kAllKeyIndices.end(), [&](int k) {
+        if (kIsBlack[static_cast<size_t>(k % 12)])
+            return;
+        const juce::Rectangle<float> wr(kb.getX() + static_cast<float>(whiteIdx) * wkW, kb.getY(), wkW, kb.getHeight());
+        if (foundNote < 0 && wr.contains(pxPt)) {
+            foundNote = kFirstKeyMidi + k;
+            const float frac = std::clamp((pxPt.y - kb.getY()) / std::max(1.0f, kb.getHeight()), 0.0f, 1.0f);
+            outVel = std::clamp(static_cast<int>(std::lround(44.0f + frac * 83.0f)), 1, 127);
+        }
+        ++whiteIdx;
+    });
+    return foundNote;
+}
+
+float OpenAmNl3Editor::modWheelFromY(float py) noexcept
+{
+    const auto slot = modWheelSlotPx();
+    const float topY = slot.getY() + 16.0f;
+    const float botY = slot.getBottom() - 16.0f;
+    return std::clamp((botY - py) / std::max(1.0f, botY - topY), 0.0f, 1.0f);
+}
+
+float OpenAmNl3Editor::pitchStickFromX(float pxX, bool fine) noexcept
+{
+    const auto slot = pitchStickSlotPx();
+    const float scale = fine ? 2.5f : 1.0f;
+    const float linear = (pxX - slot.getCentreX()) / (slot.getWidth() * 0.36f * scale);
+    return applyNordPitchStickCurve(linear);
+}
+
+void OpenAmNl3Editor::releaseAllPerformanceInputs()
+{
+    if (auditionNoteHeld_) {
+        auditionNoteHeld_ = false;
+        proc_.triggerAuditionNote(false, 60);
+    }
+    if (activeMouseNote_ >= 0) {
+        proc_.uiNoteOff(activeMouseNote_);
+        activeMouseNote_ = -1;
+    }
+    if (dragKind_ == DragKind::PitchStick) {
+        dragKind_ = DragKind::None;
+        proc_.uiSetPitchStick(0.0f);
+    }
+    int qi = 0;
+    std::for_each(qwertyHeld_.begin(), qwertyHeld_.end(), [&](bool &down) {
+        if (down) {
+            down = false;
+            proc_.uiNoteOff(48 + qi);
+        }
+        ++qi;
+    });
+}
+
 void OpenAmNl3Editor::timerCallback()
 {
     if (frozenSnapshot_)
@@ -794,12 +950,16 @@ void OpenAmNl3Editor::timerCallback()
         editViews_.refreshFromProcessor();
 }
 
-juce::Point<float> OpenAmNl3Editor::panelPosFromEvent(const juce::MouseEvent &e) const noexcept
+juce::Point<float> OpenAmNl3Editor::panelPxFromEvent(const juce::MouseEvent &e) const noexcept
 {
     const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
-    const float pxX = e.position.x / std::max(0.1f, scale);
-    const float pxY = e.position.y / std::max(0.1f, scale);
-    return {pxX / nl3ui::MM, pxY / nl3ui::MM};
+    return {e.position.x / std::max(0.1f, scale), e.position.y / std::max(0.1f, scale)};
+}
+
+juce::Point<float> OpenAmNl3Editor::panelPosFromEvent(const juce::MouseEvent &e) const noexcept
+{
+    const auto pxPt = panelPxFromEvent(e);
+    return {pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
 }
 
 int OpenAmNl3Editor::resolveBaseEncoderParam(int encIdx) const noexcept
@@ -889,18 +1049,24 @@ bool OpenAmNl3Editor::hitRotaryDial(juce::Point<float> mm) const noexcept { retu
 
 void OpenAmNl3Editor::mouseMove(const juce::MouseEvent &e)
 {
-    const auto mm = panelPosFromEvent(e);
+    const auto pxPt = panelPxFromEvent(e);
+    const auto mm = juce::Point<float>{pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
     const int he = hitEncoder(mm);
     const int hk = hitTopKnob(mm);
     const int hb = hitButton(mm);
     const bool hl = hitLcd(mm);
     const bool hd = hitRotaryDial(mm);
-    if (he != hoveredEnc_ || hk != hoveredTopKnob_ || hb != hoveredBtn_ || hl != hoveredLcd_ || hd != hoveredDial_) {
+    const bool hp = pitchStickSlotPx().expanded(6.0f).contains(pxPt);
+    const bool hm = modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt);
+    if (he != hoveredEnc_ || hk != hoveredTopKnob_ || hb != hoveredBtn_
+        || hl != hoveredLcd_ || hd != hoveredDial_ || hp != hoveredPitch_ || hm != hoveredMod_) {
         hoveredEnc_ = he;
         hoveredTopKnob_ = hk;
         hoveredBtn_ = hb;
         hoveredLcd_ = hl;
         hoveredDial_ = hd;
+        hoveredPitch_ = hp;
+        hoveredMod_ = hm;
 
         juce::String tip;
         if (tooltipsEnabled_) {
@@ -909,6 +1075,8 @@ void OpenAmNl3Editor::mouseMove(const juce::MouseEvent &e)
             if (hb >= 0) tip = buttons_[static_cast<size_t>(hb)].tooltip;
             if (hl) tip = "2x16 Program LCD — click to browse all banks & categories, scroll wheel to step";
             if (hd) tip = "Program / Data Rotary Dial — drag or scroll to step programs, click to browse";
+            if (hp) tip = "Wooden Pitch Stick — drag left/right to bend pitch (zero dead zone, Shift for fine vibrato)";
+            if (hm) tip = "Stone Modulation Wheel — drag or scroll to sweep Morph Wheel & Vibrato (double-click resets to 0)";
         }
         setTooltip(tip);
         repaint();
@@ -922,12 +1090,15 @@ void OpenAmNl3Editor::mouseExit(const juce::MouseEvent &)
     hoveredBtn_ = -1;
     hoveredLcd_ = false;
     hoveredDial_ = false;
+    hoveredPitch_ = false;
+    hoveredMod_ = false;
     repaint();
 }
 
 void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
 {
-    const auto mm = panelPosFromEvent(e);
+    const auto pxPt = panelPxFromEvent(e);
+    const auto mm = juce::Point<float>{pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
     const int he = hitEncoder(mm);
     const int hk = hitTopKnob(mm);
     const int hb = hitButton(mm);
@@ -1044,6 +1215,42 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
             param->beginChangeGesture();
             gestureOpen_ = true;
         }
+        return;
+    }
+
+    if (!e.mods.isLeftButtonDown())
+        return;
+
+    if (pitchStickSlotPx().expanded(6.0f).contains(pxPt)) {
+        grabKeyboardFocus();
+        dragKind_ = DragKind::PitchStick;
+        const float bend = pitchStickFromX(pxPt.x, e.mods.isShiftDown());
+        proc_.uiSetPitchStick(bend);
+        showPitchStickLcd(bend);
+        repaint();
+        return;
+    }
+
+    if (modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt)) {
+        grabKeyboardFocus();
+        dragKind_ = DragKind::ModWheel;
+        const float nv = modWheelFromY(pxPt.y);
+        modDragStartY_ = pxPt.y;
+        modDragStartVal_ = nv;
+        proc_.uiSetModWheel(nv);
+        showModWheelLcd(nv);
+        repaint();
+        return;
+    }
+
+    int vel = 100;
+    const int note = hitKeybedNote(pxPt, vel);
+    if (note >= 0) {
+        grabKeyboardFocus();
+        dragKind_ = DragKind::Keybed;
+        activeMouseNote_ = note;
+        proc_.uiNoteOn(note, vel);
+        repaint();
     }
 }
 
@@ -1051,6 +1258,41 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
 {
     if (dragKind_ == DragKind::None)
         return;
+
+    if (dragKind_ == DragKind::PitchStick) {
+        const auto pxPt = panelPxFromEvent(e);
+        const float bend = pitchStickFromX(pxPt.x, e.mods.isShiftDown());
+        proc_.uiSetPitchStick(bend);
+        showPitchStickLcd(bend);
+        repaint();
+        return;
+    }
+
+    if (dragKind_ == DragKind::ModWheel) {
+        const auto pxPt = panelPxFromEvent(e);
+        const float nv = e.mods.isShiftDown()
+            ? std::clamp(modDragStartVal_ + (modDragStartY_ - pxPt.y) / 360.0f, 0.0f, 1.0f)
+            : modWheelFromY(pxPt.y);
+        proc_.uiSetModWheel(nv);
+        showModWheelLcd(nv);
+        repaint();
+        return;
+    }
+
+    if (dragKind_ == DragKind::Keybed) {
+        const auto pxPt = panelPxFromEvent(e);
+        int vel = 100;
+        const int note = hitKeybedNote(pxPt, vel);
+        if (note == activeMouseNote_)
+            return;
+        if (activeMouseNote_ >= 0)
+            proc_.uiNoteOff(activeMouseNote_);
+        activeMouseNote_ = note;
+        if (activeMouseNote_ >= 0)
+            proc_.uiNoteOn(activeMouseNote_, vel);
+        repaint();
+        return;
+    }
 
     if (dragKind_ == DragKind::RotaryDial) {
         const int steps = static_cast<int>(std::lround((dragStartY_ - e.position.y) / 14.0f));
@@ -1124,6 +1366,12 @@ void OpenAmNl3Editor::mouseUp(const juce::MouseEvent &)
         auditionNoteHeld_ = false;
         proc_.triggerAuditionNote(false, 60);
     }
+    if (dragKind_ == DragKind::PitchStick)
+        proc_.uiSetPitchStick(0.0f);
+    if (activeMouseNote_ >= 0) {
+        proc_.uiNoteOff(activeMouseNote_);
+        activeMouseNote_ = -1;
+    }
     if (gestureOpen_ && dragParamId_ >= 0) {
         if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_)))
             param->endChangeGesture();
@@ -1140,7 +1388,14 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
 {
     if (e.mods.isPopupMenu() || e.mods.isAltDown())
         return;
-    const auto mm = panelPosFromEvent(e);
+    const auto pxPt = panelPxFromEvent(e);
+    if (modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt)) {
+        proc_.uiSetModWheel(0.0f);
+        showModWheelLcd(0.0f);
+        repaint();
+        return;
+    }
+    const auto mm = juce::Point<float>{pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
     const int he = hitEncoder(mm);
     if (he >= 0) {
         const int pid = resolveEncoderParam(he);
@@ -1166,7 +1421,17 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
 
 void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
 {
-    const auto mm = panelPosFromEvent(e);
+    const auto pxPt = panelPxFromEvent(e);
+    if (modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt)) {
+        const float step = (e.mods.isShiftDown() || e.mods.isCommandDown()) ? 0.01f : 0.05f;
+        const float cur = proc_.getTelemetry().modWheel;
+        const float next = std::clamp(cur + (wheel.deltaY > 0.0f ? step : -step), 0.0f, 1.0f);
+        proc_.uiSetModWheel(next);
+        showModWheelLcd(next);
+        repaint();
+        return;
+    }
+    const auto mm = juce::Point<float>{pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
     const int dir = (wheel.deltaY > 0.0f) ? 1 : -1;
 
     if (hitLcd(mm) || hitRotaryDial(mm)) {
@@ -1205,9 +1470,46 @@ void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mous
 
 bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
 {
+    if (key.isKeyCode(juce::KeyPress::escapeKey)) {
+        releaseAllPerformanceInputs();
+        proc_.sendPanic();
+        repaint();
+        return true;
+    }
     if (key.isKeyCode(juce::KeyPress::leftKey)) { proc_.stepProgram(-1); repaint(); return true; }
     if (key.isKeyCode(juce::KeyPress::rightKey)) { proc_.stepProgram(1); repaint(); return true; }
     return false;
+}
+
+bool OpenAmNl3Editor::keyStateChanged(bool)
+{
+    if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyModifierKeyDown()
+        && !juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()) {
+        return false;
+    }
+    bool handled = false;
+    int qi = 0;
+    std::for_each(kQwertyKeys.begin(), kQwertyKeys.end(), [&](int keyCode) {
+        const bool down = juce::KeyPress::isKeyCurrentlyDown(keyCode);
+        if (down != qwertyHeld_[static_cast<size_t>(qi)]) {
+            qwertyHeld_[static_cast<size_t>(qi)] = down;
+            if (down)
+                proc_.uiNoteOn(48 + qi, 104);
+            if (!down)
+                proc_.uiNoteOff(48 + qi);
+            handled = true;
+        }
+        ++qi;
+    });
+    if (handled)
+        repaint();
+    return handled;
+}
+
+void OpenAmNl3Editor::focusLost(FocusChangeType)
+{
+    releaseAllPerformanceInputs();
+    repaint();
 }
 
 void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
@@ -1576,6 +1878,20 @@ void OpenAmNl3Editor::showTransientLcd(const juce::String &l1, const juce::Strin
     lcdTempTicks_ = 60; // ~2 seconds at 30 Hz
 }
 
+void OpenAmNl3Editor::showPitchStickLcd(float bend)
+{
+    const int range = (bend >= 0.0f) ? proc_.getEffectiveParamValue(nl3::P_BEND_UP)
+                                     : proc_.getEffectiveParamValue(nl3::P_BEND_DOWN);
+    showTransientLcd("Pitch Stick", juce::String::formatted("%+.2f semi", bend * static_cast<float>(range)));
+}
+
+void OpenAmNl3Editor::showModWheelLcd(float norm01)
+{
+    const float c = std::clamp(norm01, 0.0f, 1.0f);
+    const int ccVal = static_cast<int>(std::lround(c * 127.0f));
+    showTransientLcd("Mod Wheel", juce::String::formatted("CC1 %d (%d%%)", ccVal, static_cast<int>(std::lround(c * 100.0f))));
+}
+
 void OpenAmNl3Editor::formatPitch7Seg(juce::String &out) const
 {
     const int wave = proc_.getEffectiveParamValue(nl3::P_OSC2_WAVE);
@@ -1675,6 +1991,15 @@ void OpenAmNl3Editor::setDemoPulseLevels(float lfo1, float lfo2, float modEnv, f
     demoLfo2_ = lfo2;
     demoModEnv_ = modEnv;
     demoMidiIn_ = midiIn;
+    repaint();
+}
+
+void OpenAmNl3Editor::setDemoControllersForSnapshot(float pitch, float mod, uint64_t notesLo, uint64_t notesHi)
+{
+    demoPitch_ = std::clamp(pitch, -1.0f, 1.0f);
+    demoMod_ = std::clamp(mod, 0.0f, 1.0f);
+    demoNotesLo_ = notesLo;
+    demoNotesHi_ = notesHi;
     repaint();
 }
 

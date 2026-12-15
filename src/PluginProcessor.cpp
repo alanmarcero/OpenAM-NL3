@@ -188,6 +188,9 @@ void OpenAmNl3Processor::prepareToPlay(double sampleRate, int)
 void OpenAmNl3Processor::releaseResources()
 {
     engine_.panic();
+    telHeldNotesLo_.store(0, std::memory_order_relaxed);
+    telHeldNotesHi_.store(0, std::memory_order_relaxed);
+    telPitchStick_.store(0.0f, std::memory_order_relaxed);
 }
 
 bool OpenAmNl3Processor::isBusesLayoutSupported(const BusesLayout &layouts) const
@@ -258,6 +261,22 @@ void OpenAmNl3Processor::drainAudioCommands() noexcept
         }
         if (cmd.type == CMD_AUDITION_OFF) {
             engine_.noteOff(std::clamp(cmd.arg1, 0, 127));
+            continue;
+        }
+        if (cmd.type == CMD_UI_NOTE_ON) {
+            engine_.noteOn(std::clamp(cmd.arg1, 0, 127), std::clamp(cmd.arg2, 1, 127));
+            continue;
+        }
+        if (cmd.type == CMD_UI_NOTE_OFF) {
+            engine_.noteOff(std::clamp(cmd.arg1, 0, 127));
+            continue;
+        }
+        if (cmd.type == CMD_UI_PITCH_BEND) {
+            engine_.setPitchBend(static_cast<double>(std::clamp(cmd.fval, -1.0f, 1.0f)));
+            continue;
+        }
+        if (cmd.type == CMD_UI_MOD_WHEEL) {
+            engine_.setModWheel(static_cast<double>(std::clamp(cmd.fval, 0.0f, 1.0f)));
             continue;
         }
         if (cmd.type == CMD_RELEASE_ALL) {
@@ -462,6 +481,10 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     telAtouch_.store(tel.morphAtouch, std::memory_order_relaxed);
     telVel_.store(tel.morphVelocity, std::memory_order_relaxed);
     telKbd_.store(tel.morphKeyboard, std::memory_order_relaxed);
+    telModWheel_.store(tel.rawModWheel, std::memory_order_relaxed);
+    telPitchStick_.store(tel.rawPitchBend, std::memory_order_relaxed);
+    telHeldNotesLo_.store(tel.heldNotesLo, std::memory_order_relaxed);
+    telHeldNotesHi_.store(tel.heldNotesHi, std::memory_order_relaxed);
     telArpMaskStep_.store(tel.arpMaskStep, std::memory_order_relaxed);
     telLastNote_.store(tel.lastPlayedNote, std::memory_order_relaxed);
     telChordLearning_.store(tel.chordLearning, std::memory_order_relaxed);
@@ -787,12 +810,51 @@ void OpenAmNl3Processor::toggleSectionMuteBit(uint8_t bit)
 
 void OpenAmNl3Processor::triggerAuditionNote(bool down, int midiNote)
 {
-    pushCommand({down ? CMD_AUDITION_ON : CMD_AUDITION_OFF, midiNote, 0, {}});
+    pushCommand({down ? CMD_AUDITION_ON : CMD_AUDITION_OFF, midiNote, 0, {}, 0.0f});
+}
+
+void OpenAmNl3Processor::uiNoteOn(int midiNote, int velocity)
+{
+    const int n = std::clamp(midiNote, 0, 127);
+    const int v = std::clamp(velocity, 1, 127);
+    if (n < 64)
+        telHeldNotesLo_.fetch_or(1ULL << n, std::memory_order_relaxed);
+    if (n >= 64)
+        telHeldNotesHi_.fetch_or(1ULL << (n - 64), std::memory_order_relaxed);
+    pushCommand({CMD_UI_NOTE_ON, n, v, {}, 0.0f});
+}
+
+void OpenAmNl3Processor::uiNoteOff(int midiNote)
+{
+    const int n = std::clamp(midiNote, 0, 127);
+    if (n < 64)
+        telHeldNotesLo_.fetch_and(~(1ULL << n), std::memory_order_relaxed);
+    if (n >= 64)
+        telHeldNotesHi_.fetch_and(~(1ULL << (n - 64)), std::memory_order_relaxed);
+    pushCommand({CMD_UI_NOTE_OFF, n, 0, {}, 0.0f});
+}
+
+void OpenAmNl3Processor::uiSetPitchStick(float normMinus1To1)
+{
+    const float clamped = std::clamp(normMinus1To1, -1.0f, 1.0f);
+    telPitchStick_.store(clamped, std::memory_order_relaxed);
+    pushCommand({CMD_UI_PITCH_BEND, 0, 0, {}, clamped});
+}
+
+void OpenAmNl3Processor::uiSetModWheel(float norm0To1)
+{
+    const float clamped = std::clamp(norm0To1, 0.0f, 1.0f);
+    telModWheel_.store(clamped, std::memory_order_relaxed);
+    const bool wheelActive = getEffectiveParamValue(nl3::P_ACT_WHEEL) != 0;
+    telWheel_.store(wheelActive ? clamped : 0.0f, std::memory_order_relaxed);
+    pushCommand({CMD_UI_MOD_WHEEL, 0, 0, {}, clamped});
 }
 
 void OpenAmNl3Processor::sendPanic()
 {
-    pushCommand({CMD_PANIC, 0, 0, {}});
+    telHeldNotesLo_.store(0, std::memory_order_relaxed);
+    telHeldNotesHi_.store(0, std::memory_order_relaxed);
+    pushCommand({CMD_PANIC, 0, 0, {}, 0.0f});
 }
 
 // Host program API exposes flat view of Bank 1 + Bank 2 (+ User)
@@ -1166,6 +1228,10 @@ UiTelemetry OpenAmNl3Processor::getTelemetry() const noexcept
     t.morphAtouch = telAtouch_.load(std::memory_order_relaxed);
     t.morphVelocity = telVel_.load(std::memory_order_relaxed);
     t.morphKeyboard = telKbd_.load(std::memory_order_relaxed);
+    t.modWheel = telModWheel_.load(std::memory_order_relaxed);
+    t.pitchStick = telPitchStick_.load(std::memory_order_relaxed);
+    t.heldNotesLo = telHeldNotesLo_.load(std::memory_order_relaxed);
+    t.heldNotesHi = telHeldNotesHi_.load(std::memory_order_relaxed);
     t.arpMaskStep = telArpMaskStep_.load(std::memory_order_relaxed);
     t.lastPlayedNote = telLastNote_.load(std::memory_order_relaxed);
     t.chordLearning = telChordLearning_.load(std::memory_order_relaxed);

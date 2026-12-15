@@ -8,7 +8,7 @@ All screenshots below are rendered deterministically by `OpenAMNL3Shot` (verifie
 ## Front Panel (Morph Assign Active + Dual Unison + Arp + Chord Memory Lit)
 ![Front Panel Lit](screenshots/lit.png)
 
-## Default Window Size (`0.75x` — 1380 x 576)
+## Default Window Size (`0.75x` — 1380 x 743)
 ![Default 0.75x Window](screenshots/window075.png)
 
 ## EDIT View 1: OSC / FILTER / AMP

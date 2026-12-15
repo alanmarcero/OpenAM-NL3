@@ -51,7 +51,7 @@ juce_add_plugin(OpenAMNL3
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Synth
     AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -101,6 +101,16 @@ target_link_libraries(OpenAMNL3 PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
+
+if(APPLE)
+    foreach(_nl3_bundle_target OpenAMNL3_VST3 OpenAMNL3_AU OpenAMNL3_Standalone)
+        if(TARGET ${_nl3_bundle_target})
+            add_custom_command(TARGET ${_nl3_bundle_target} POST_BUILD
+                COMMAND codesign --force --deep --sign - $<TARGET_BUNDLE_DIR:${_nl3_bundle_target}>
+                COMMENT "Ad-hoc signing ${_nl3_bundle_target} bundle")
+        endif()
+    endforeach()
+endif()
 
 # Headless deterministic renderer & host/UI verifier: -DOPENAMNL3_SNAPSHOT=ON
 option(OPENAMNL3_SNAPSHOT "Build OpenAMNL3Shot deterministic snapshot & UI verification tool" OFF)

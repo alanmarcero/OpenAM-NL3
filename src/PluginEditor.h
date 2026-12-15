@@ -27,6 +27,8 @@ public:
     void mouseDoubleClick(const juce::MouseEvent &e) override;
     void mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel) override;
     bool keyPressed(const juce::KeyPress &key) override;
+    bool keyStateChanged(bool isKeyDown) override;
+    void focusLost(FocusChangeType cause) override;
 
     // Deterministic hooks for headless snapshot & verification harness (tools/snapshot.cpp)
     void setFrozenForSnapshot(bool freeze);
@@ -35,6 +37,10 @@ public:
     void setLcdOverride(const juce::String &l1, const juce::String &l2);
     void setMorphAssignModeForSnapshot(int morphGroup);
     void setDemoPulseLevels(float lfo1, float lfo2, float modEnv, float midiIn);
+    void setDemoControllersForSnapshot(float pitch, float mod, uint64_t notesLo, uint64_t notesHi);
+    static juce::Rectangle<float> pitchStickSlotPx() noexcept;
+    static juce::Rectangle<float> modWheelSlotPx() noexcept;
+    static juce::Point<float> keyCenterPx(int key0to48) noexcept;
     nl3ui::EditViewsPanel &editPanel() noexcept { return editViews_; }
     std::vector<int> collectFrontReachableParamIds() const;
 
@@ -77,8 +83,14 @@ private:
     void paintStaticFrontLayer(juce::Graphics &g);
     void paintDynamicTopBar(juce::Graphics &g);
     void paintDynamicFrontBody(juce::Graphics &g);
+    void paintDynamicPerformanceDeck(juce::Graphics &g);
 
+    juce::Point<float> panelPxFromEvent(const juce::MouseEvent &e) const noexcept;
     juce::Point<float> panelPosFromEvent(const juce::MouseEvent &e) const noexcept;
+    static int hitKeybedNote(juce::Point<float> pxPt, int &outVel) noexcept;
+    static float modWheelFromY(float py) noexcept;
+    static float pitchStickFromX(float pxX, bool fine) noexcept;
+    void releaseAllPerformanceInputs();
     int resolveBaseEncoderParam(int encIdx) const noexcept;
     int resolveEncoderParam(int encIdx) const noexcept;
     int resolveTopKnobParam(int knobIdx) const noexcept;
@@ -97,6 +109,8 @@ private:
     void showClockMenu();
     void showSynthMenu();
     void showTransientLcd(const juce::String &l1, const juce::String &l2);
+    void showPitchStickLcd(float bend);
+    void showModWheelLcd(float norm01);
     void formatPitch7Seg(juce::String &out) const;
     void computeLcdLines(juce::String &l1, juce::String &l2) const;
 
@@ -125,16 +139,22 @@ private:
     int hoveredBtn_ = -1;
     bool hoveredLcd_ = false;
     bool hoveredDial_ = false;
+    bool hoveredPitch_ = false;
+    bool hoveredMod_ = false;
     int pressedBtn_ = -1;
     bool auditionNoteHeld_ = false;
+    int activeMouseNote_ = -1;
+    std::array<bool, 24> qwertyHeld_ = {};
 
     // Active drag state
-    enum class DragKind : uint8_t { None = 0, Encoder, TopKnob, RotaryDial };
+    enum class DragKind : uint8_t { None = 0, Encoder, TopKnob, RotaryDial, PitchStick, ModWheel, Keybed };
     DragKind dragKind_ = DragKind::None;
     int dragIdx_ = -1;
     int dragParamId_ = -1;
     float dragStartY_ = 0.0f;
     int dragStartVal_ = 0;
+    float modDragStartY_ = 0.0f;
+    float modDragStartVal_ = 0.0f;
     float dialAngleRad_ = 0.45f;
     bool gestureOpen_ = false;
 
@@ -148,6 +168,10 @@ private:
     float demoLfo2_ = 0.0f;
     float demoModEnv_ = 0.0f;
     float demoMidiIn_ = 0.0f;
+    float demoPitch_ = 0.0f;
+    float demoMod_ = 0.0f;
+    uint64_t demoNotesLo_ = 0;
+    uint64_t demoNotesHi_ = 0;
     float liveLfoPhase1_ = 0.0f;
     float liveLfoPhase2_ = 0.0f;
 

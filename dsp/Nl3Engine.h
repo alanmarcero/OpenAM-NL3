@@ -21,6 +21,10 @@ struct EngineTelemetry
     float morphAtouch = 0.0f;
     float morphVelocity = 0.0f;
     float morphKeyboard = 0.0f;
+    float rawModWheel = 0.0f;
+    float rawPitchBend = 0.0f;
+    uint64_t heldNotesLo = 0;
+    uint64_t heldNotesHi = 0;
     int arpMaskStep = 0;
     int lastPlayedNote = 60;
     bool chordLearning = false;
