@@ -21,29 +21,69 @@ juce::String sanitizeFileName(const juce::String &name)
 
 juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl3Processor::createParameterLayout()
 {
-    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    auto grpPerf = std::make_unique<juce::AudioProcessorParameterGroup>("perf", "Performance", "|");
+    auto grpOsc = std::make_unique<juce::AudioProcessorParameterGroup>("osc", "Oscillators", "|");
+    auto grpFilt = std::make_unique<juce::AudioProcessorParameterGroup>("filt", "Filter", "|");
+    auto grpEnv = std::make_unique<juce::AudioProcessorParameterGroup>("env", "Envelopes", "|");
+    auto grpMod = std::make_unique<juce::AudioProcessorParameterGroup>("mod", "LFO & Mod", "|");
+    auto grpArp = std::make_unique<juce::AudioProcessorParameterGroup>("arp", "Arp & Unison", "|");
+    auto grpMorph = std::make_unique<juce::AudioProcessorParameterGroup>("morph", "Morph Matrix", "|");
+    auto grpGlob = std::make_unique<juce::AudioProcessorParameterGroup>("glob", "Global", "|");
+
     for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
         const auto info = nl3::getParamInfo(id);
         const juce::String pid(nl3::paramIdString(id));
         const juce::String pname(nl3::paramDisplayName(id));
 
+        std::unique_ptr<juce::RangedAudioParameter> param;
         if (id < nl3::N_CORE_PARAMS && info.isBool) {
-            layout.add(std::make_unique<juce::AudioParameterBool>(
-                juce::ParameterID{pid, 1}, pname, info.defVal != 0));
-            continue;
+            param = std::make_unique<juce::AudioParameterBool>(
+                juce::ParameterID{pid, 1}, pname, info.defVal != 0);
+        } else {
+            auto attrs = juce::AudioParameterIntAttributes()
+                .withStringFromValueFunction([id](int v, int) {
+                    return juce::String(nl3::formatParamValue(id, v, nullptr));
+                });
+            param = std::make_unique<juce::AudioParameterInt>(
+                juce::ParameterID{pid, 1}, pname, info.minVal, info.maxVal, info.defVal, attrs);
         }
-        auto attrs = juce::AudioParameterIntAttributes()
-            .withStringFromValueFunction([id](int v, int) {
-                return juce::String(nl3::formatParamValue(id, v, nullptr));
-            });
-        layout.add(std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID{pid, 1}, pname, info.minVal, info.maxVal, info.defVal, attrs));
+
+        if (id >= nl3::N_CORE_PARAMS)
+            grpMorph->addChild(std::move(param));
+        else if (nl3::isGlobalParam(id))
+            grpGlob->addChild(std::move(param));
+        else if (pid.containsIgnoreCase("osc"))
+            grpOsc->addChild(std::move(param));
+        else if (pid.containsIgnoreCase("filt") || pid.containsIgnoreCase("fenv"))
+            grpFilt->addChild(std::move(param));
+        else if (pid.containsIgnoreCase("env") || pid.containsIgnoreCase("amp") || pid.containsIgnoreCase("out"))
+            grpEnv->addChild(std::move(param));
+        else if (pid.containsIgnoreCase("lfo") || pid.containsIgnoreCase("vib") || pid.containsIgnoreCase("mod"))
+            grpMod->addChild(std::move(param));
+        else if (pid.containsIgnoreCase("arp") || pid.containsIgnoreCase("uni") || pid.containsIgnoreCase("stack") || pid.containsIgnoreCase("chord"))
+            grpArp->addChild(std::move(param));
+        else
+            grpPerf->addChild(std::move(param));
     }
+
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add(std::move(grpPerf));
+    layout.add(std::move(grpOsc));
+    layout.add(std::move(grpFilt));
+    layout.add(std::move(grpEnv));
+    layout.add(std::move(grpMod));
+    layout.add(std::move(grpArp));
+    layout.add(std::move(grpMorph));
+    layout.add(std::move(grpGlob));
     return layout;
 }
 
 OpenAmNl3Processor::OpenAmNl3Processor()
-    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor(BusesProperties()
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
+                         .withOutput("Slot B", juce::AudioChannelSet::stereo(), false)
+                         .withOutput("Slot C", juce::AudioChannelSet::stereo(), false)
+                         .withOutput("Slot D", juce::AudioChannelSet::stereo(), false)),
       apvts(*this, nullptr, "OpenAMNL3State", createParameterLayout()),
       midiCc(apvts)
 {
@@ -59,20 +99,42 @@ OpenAmNl3Processor::OpenAmNl3Processor()
     for (auto &a : learnedChordPos_)
         a.store(0, std::memory_order_relaxed);
 
+    extSettings_.qwertyCaptureEnabled = (wrapperType == wrapperType_Standalone);
+    extSettings_.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::SoftClip);
+    if (wrapperType != wrapperType_Undefined)
+        extSettings_.loadDefaults("OpenAM-NL3");
+    if (wrapperType != wrapperType_Standalone)
+        extSettings_.qwertyCaptureEnabled = false; // Default safe in plugin formats unless saved explicitly
+
+    safetyLimiter_.prepare(currentSampleRate_);
+    postFx_.prepare(currentSampleRate_);
+
     metaTemplate_ = nl3::Program::soundInit();
     compareSnapshot_ = metaTemplate_;
     loadEmbeddedFactoryBanks();
     rescanUserBanks();
+    if (wrapperType != wrapperType_Undefined)
+        patchManager_.loadDatabase();
+    syncPatchBankManager();
+
     if (!banks_.empty() && !banks_[0].programs.empty()) {
         currentBank_.store(0, std::memory_order_relaxed);
         currentSlot_.store(0, std::memory_order_relaxed);
         applyProgramRespectingLocks(banks_[0].programs[0], true);
     }
+    refreshAudioThreadConfig();
+    const auto initBlob = capturePatchOnlyState();
+    undoManager_.reset(initBlob);
+    abSlots_.captureCurrentIntoActive(initBlob);
+
     lastSession_.initialize();
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        startTimerHz(30);
 }
 
 OpenAmNl3Processor::~OpenAmNl3Processor()
 {
+    stopTimer();
     lastSession_.shutdown();
 }
 
@@ -118,6 +180,7 @@ void OpenAmNl3Processor::setTestProgramFolder(const juce::File &folder)
 {
     testProgramFolder_ = folder;
     rescanUserBanks();
+    syncPatchBankManager();
 }
 
 void OpenAmNl3Processor::rescanUserBanks()
@@ -172,7 +235,13 @@ void OpenAmNl3Processor::rescanUserBanks()
 
 void OpenAmNl3Processor::prepareToPlay(double sampleRate, int)
 {
-    engine_.prepare(sampleRate);
+    currentSampleRate_ = std::max(8000.0, sampleRate);
+    engine_.prepare(currentSampleRate_);
+    safetyLimiter_.prepare(currentSampleRate_);
+    postFx_.prepare(currentSampleRate_);
+    refreshAudioThreadConfig();
+    setLatencySamples(safetyLimiter_.latencySamples());
+
     // Sync full current parameter snapshot immediately
     const nl3::Program snap = getCurrentProgramSnapshot();
     engine_.loadProgram(snap, false);
@@ -188,6 +257,8 @@ void OpenAmNl3Processor::prepareToPlay(double sampleRate, int)
 void OpenAmNl3Processor::releaseResources()
 {
     engine_.panic();
+    safetyLimiter_.reset();
+    postFx_.reset();
     telHeldNotesLo_.store(0, std::memory_order_relaxed);
     telHeldNotesHi_.store(0, std::memory_order_relaxed);
     telPitchStick_.store(0.0f, std::memory_order_relaxed);
@@ -195,7 +266,14 @@ void OpenAmNl3Processor::releaseResources()
 
 bool OpenAmNl3Processor::isBusesLayoutSupported(const BusesLayout &layouts) const
 {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    for (int b = 1; b < layouts.outputBuses.size(); ++b) {
+        const auto &cs = layouts.outputBuses[b];
+        if (!cs.isDisabled() && cs != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
 }
 
 void OpenAmNl3Processor::pushCommand(const AudioCommand &cmd) noexcept
@@ -296,10 +374,30 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     if (numSamples <= 0)
         return;
 
-    // 1. Drain UI commands
-    drainAudioCommands();
+    const double blockStartMs = juce::Time::getMillisecondCounterHiRes();
 
-    // 2. Sync APVTS + MidiCcMapping overrides into engine (clear hwCc override when host/UI changes a param)
+    // 1. Drain UI commands & lock-free extended settings / voice / macro snapshots
+    drainAudioCommands();
+    rtSettingsAudio_ = rtSettingsBuf_.read();
+    nl3::ExtendedVoiceConfig vcfg = extVoiceCfgBuf_.read();
+    const int activeQual = isNonRealtime() ? rtSettingsAudio_.offlineQuality : rtSettingsAudio_.realtimeQuality;
+    vcfg.qualityOverride = (activeQual == 0) ? 0 : 1;
+    engine_.setExtendedConfig(vcfg);
+    macroRtAudio_ = macroRtBuf_.read();
+
+    // 2. Sync APVTS + MidiCcMapping + Macro offsets into engine (clear hwCc override when host/UI changes a param)
+    std::array<float, nl3::N_TOTAL_PARAMS> macroOffsets{};
+    for (const auto &m : macroRtAudio_) {
+        for (int t = 0; t < suite::MacroSlot::kMaxTargets; ++t) {
+            const int pid = m.paramIndex[static_cast<size_t>(t)];
+            const float depth = m.depth[static_cast<size_t>(t)];
+            if (pid < 0 || pid >= nl3::N_TOTAL_PARAMS || std::abs(depth) < 1e-4f)
+                continue;
+            const float src = m.bipolar[static_cast<size_t>(t)] ? (m.value * 2.0f - 1.0f) : m.value;
+            macroOffsets[static_cast<size_t>(pid)] += src * depth;
+        }
+    }
+
     const bool forceSync = pendingFullSync_.exchange(false, std::memory_order_acq_rel);
     for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
         const size_t idx = static_cast<size_t>(id);
@@ -314,7 +412,12 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
 
         const int mappedVal = juce::roundToInt(midiCc.valueFor(rawParams_[idx]));
         const int hwVal = hwCcOverride_[idx].load(std::memory_order_relaxed);
-        const int eff = (hwVal != HW_CC_UNSET) ? hwVal : mappedVal;
+        int eff = (hwVal != HW_CC_UNSET) ? hwVal : mappedVal;
+        if (std::abs(macroOffsets[idx]) > 1e-4f) {
+            const auto info = nl3::getParamInfo(id);
+            const float span = static_cast<float>(info.maxVal - info.minVal);
+            eff = std::clamp(eff + juce::roundToInt(macroOffsets[idx] * span), info.minVal, info.maxVal);
+        }
         if (forceSync || eff != lastAppliedVals_[idx]) {
             lastAppliedVals_[idx] = eff;
             engine_.setParam(id, eff);
@@ -346,21 +449,69 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     int cursor = 0;
 
     auto handleMidiMessage = [&](const juce::MidiMessage &msg) noexcept {
+        if (msg.isSysEx()) {
+            const uint8_t *raw = msg.getRawData();
+            const int len = msg.getRawDataSize();
+            nl3::Program decoded;
+            if (len == static_cast<int>(nl3::SYX_PROGRAM_SIZE)
+                && nl3::decodeSyxProgram(raw, static_cast<size_t>(len), decoded)) {
+                pendingSyxProg_ = decoded;
+                pendingSyxReady_.store(true, std::memory_order_release);
+            }
+            return;
+        }
+
+        const int chFilter = rtSettingsAudio_.midiChannelFilter;
+        const int msgCh = msg.getChannel();
+        if (!rtSettingsAudio_.mpeEnabled && chFilter > 0 && msgCh > 0 && msgCh != chFilter)
+            return;
+
         if (msg.isNoteOn()) {
-            engine_.noteOn(msg.getNoteNumber(), msg.getVelocity());
+            const int lockedNote = suite::applyScaleLock(
+                msg.getNoteNumber(),
+                rtSettingsAudio_.scaleLockRoot,
+                static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
+            const int vel = suite::shapeVelocity127(msg.getVelocity(), rtSettingsAudio_.velocityCurve);
+            if (rtSettingsAudio_.mpeEnabled && msgCh >= 2 && msgCh <= 16)
+                engine_.noteOnChannel(lockedNote, vel, msgCh);
+            else
+                engine_.noteOn(lockedNote, vel);
             return;
         }
         if (msg.isNoteOff()) {
-            engine_.noteOff(msg.getNoteNumber());
+            const int lockedNote = suite::applyScaleLock(
+                msg.getNoteNumber(),
+                rtSettingsAudio_.scaleLockRoot,
+                static_cast<suite::ScaleLockType>(rtSettingsAudio_.scaleLockType));
+            if (rtSettingsAudio_.mpeEnabled && msgCh >= 2 && msgCh <= 16)
+                engine_.noteOffChannel(lockedNote, msgCh);
+            else
+                engine_.noteOff(lockedNote);
             return;
         }
         if (msg.isPitchWheel()) {
             const double norm = (static_cast<double>(msg.getPitchWheelValue()) - 8192.0) / 8192.0;
+            if (rtSettingsAudio_.mpeEnabled && msgCh >= 2 && msgCh <= 16) {
+                engine_.setMpeChannelBend(msgCh, norm * static_cast<double>(rtSettingsAudio_.mpePitchBendRange));
+                return;
+            }
             engine_.setPitchBend(norm);
             return;
         }
+        if (msg.isAftertouch()) {
+            const double val = static_cast<double>(suite::shapeCurve01(
+                static_cast<float>(msg.getAfterTouchValue()) / 127.0f, rtSettingsAudio_.aftertouchCurve));
+            engine_.setPolyAftertouch(msg.getNoteNumber(), val);
+            return;
+        }
         if (msg.isChannelPressure()) {
-            engine_.setAftertouch(static_cast<double>(msg.getChannelPressureValue()) / 127.0);
+            const double val = static_cast<double>(suite::shapeCurve01(
+                static_cast<float>(msg.getChannelPressureValue()) / 127.0f, rtSettingsAudio_.aftertouchCurve));
+            if (rtSettingsAudio_.mpeEnabled && msgCh >= 2 && msgCh <= 16) {
+                engine_.setMpeChannelPressure(msgCh, val);
+                return;
+            }
+            engine_.setAftertouch(val);
             return;
         }
         if (msg.isAllSoundOff()) {
@@ -373,22 +524,16 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
         }
         if (msg.isControllerOfType(121)) {
             engine_.resetControllers();
+            midiCc.clearPerformance();
+            for (auto &ov : hwCcOverride_)
+                ov.store(HW_CC_UNSET, std::memory_order_relaxed);
             return;
         }
         if (msg.isProgramChange()) {
+            if (rtSettingsAudio_.ignoreProgramChange)
+                return;
             pendingMidiBank_.store(pendingBankSelect_, std::memory_order_relaxed);
             pendingMidiPc_.store(msg.getProgramChangeNumber(), std::memory_order_release);
-            return;
-        }
-        if (msg.isSysEx()) {
-            const uint8_t *raw = msg.getRawData();
-            const int len = msg.getRawDataSize();
-            nl3::Program decoded;
-            if (len == static_cast<int>(nl3::SYX_PROGRAM_SIZE)
-                && nl3::decodeSyxProgram(raw, static_cast<size_t>(len), decoded)) {
-                pendingSyxProg_ = decoded;
-                pendingSyxReady_.store(true, std::memory_order_release);
-            }
             return;
         }
         if (!msg.isController())
@@ -396,6 +541,11 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
 
         const int cc = msg.getControllerNumber();
         const int val = msg.getControllerValue();
+
+        if (rtSettingsAudio_.mpeEnabled && cc == 74 && msgCh >= 2 && msgCh <= 16) {
+            engine_.setMpeChannelSlide(msgCh, static_cast<double>(val) / 127.0);
+            return;
+        }
 
         // User-assigned right-click CC mappings take priority over the 95-CC hardware chart
         if (midiCc.applyCc(cc, val)) {
@@ -433,7 +583,8 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
             return;
         }
         if (act.kind == nl3::MidiCcKind::SustainPedal) {
-            engine_.setSustain(act.value != 0);
+            const bool down = (act.value != 0) ^ rtSettingsAudio_.sustainInverted;
+            engine_.setSustain(down);
             return;
         }
         auto applyHwParam = [&](int pid, int pval) noexcept {
@@ -467,16 +618,41 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     if (cursor < numSamples)
         engine_.process(outL + cursor, outR + cursor, numSamples - cursor);
 
-    // Clear extra channels if any
+    // Emit arpeggiator MIDI Out events sample-accurately (zero heap allocation)
+    midiMessages.clear();
+    nl3::ArpMidiOutEvent arpEvs[64];
+    const int nArp = engine_.drainArpMidiOut(arpEvs, 64);
+    for (int i = 0; i < nArp; ++i) {
+        const uint8_t raw[3] = {
+            static_cast<uint8_t>(arpEvs[i].velocity > 0 ? 0x90 : 0x80),
+            arpEvs[i].note,
+            arpEvs[i].velocity
+        };
+        midiMessages.addEvent(raw, 3, std::clamp(arpEvs[i].sampleOffset, 0, numSamples - 1));
+    }
+
+    // Optional studio Post-FX Rack (bypassed by default) + Output Safety Limiter + Standalone metronome/recorder
+    postFx_.process(outL, outR, numSamples, rtSettingsAudio_.postFx, bpm);
+    safetyLimiter_.process(outL, outR, numSamples);
+    auto &standaloneBridge = suite::StandaloneAudioBridge::instance();
+    standaloneBridge.mixMetronomeIfEnabled(outL, outR, numSamples, currentSampleRate_);
+    if (standaloneBridge.isRecordingWav()) {
+        const float *chPtrs[2] = {outL, outR};
+        standaloneBridge.tapAudioBlock(chPtrs, (buffer.getNumChannels() > 1) ? 2 : 1, numSamples);
+    }
+
+    // Clear extra channels (Slot B/C/D aux buses if enabled)
     for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
         buffer.clear(ch, 0, numSamples);
 
-    // 5. Publish telemetry atomics
+    // 5. Publish telemetry atomics (NO MessageManager::callAsync on the audio thread!)
     const auto tel = engine_.getTelemetry();
     telLogicalNotes_.store(tel.activeLogicalNotes, std::memory_order_relaxed);
     telVoices_.store(tel.activeVoices, std::memory_order_relaxed);
-    telPeakL_.store(tel.peakL, std::memory_order_relaxed);
-    telPeakR_.store(tel.peakR, std::memory_order_relaxed);
+    telPeakL_.store(safetyLimiter_.peakL(), std::memory_order_relaxed);
+    telPeakR_.store(safetyLimiter_.peakR(), std::memory_order_relaxed);
+    telLimiterGrDb_.store(safetyLimiter_.gainReductionDb(), std::memory_order_relaxed);
+    telClipped_.store(safetyLimiter_.clipped(), std::memory_order_relaxed);
     telWheel_.store(tel.morphWheel, std::memory_order_relaxed);
     telAtouch_.store(tel.morphAtouch, std::memory_order_relaxed);
     telVel_.store(tel.morphVelocity, std::memory_order_relaxed);
@@ -490,12 +666,24 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     telChordLearning_.store(tel.chordLearning, std::memory_order_relaxed);
     telStackLearning_.store(tel.stackLearning, std::memory_order_relaxed);
 
-    // Trigger message-thread sync if MIDI PC, SysEx, or Learn commit happened
-    if (pendingSyxReady_.load(std::memory_order_acquire)
-        || pendingMidiPc_.load(std::memory_order_acquire) >= 0
-        || pendingLearnSync_.load(std::memory_order_acquire)) {
-        juce::MessageManager::callAsync([this]() { pollPendingAsyncUpdates(); });
-    }
+    const double elapsedMs = std::max(0.0, juce::Time::getMillisecondCounterHiRes() - blockStartMs);
+    const double budgetMs = (static_cast<double>(numSamples) * 1000.0) / std::max(8000.0, currentSampleRate_);
+    const float cpuNow = static_cast<float>(std::clamp((elapsedMs / std::max(0.05, budgetMs)) * 100.0, 0.0, 100.0));
+    const float prevCpu = telCpuPct_.load(std::memory_order_relaxed);
+    telCpuPct_.store(prevCpu * 0.85f + cpuNow * 0.15f, std::memory_order_relaxed);
+}
+
+void OpenAmNl3Processor::timerCallback()
+{
+    pollPendingAsyncUpdates();
+    syncLatencyOnMessageThread();
+}
+
+void OpenAmNl3Processor::syncLatencyOnMessageThread()
+{
+    const int wanted = desiredLatencySamples_.load(std::memory_order_acquire);
+    if (wanted != getLatencySamples())
+        setLatencySamples(wanted);
 }
 
 void OpenAmNl3Processor::pollPendingAsyncUpdates()
@@ -616,6 +804,11 @@ void OpenAmNl3Processor::applyProgramRespectingLocks(const nl3::Program &prog, b
     chordCmd.chord = prog.chordPositions;
     pushCommand(chordCmd);
 
+    if (updateSavedSnapshot) {
+        const nl3::Program postSnap = getCurrentProgramSnapshot();
+        savedPatchHash_ = suite::fnv1a64(postSnap.core.data(), postSnap.core.size() * sizeof(int))
+                        ^ suite::fnv1a64(postSnap.morph.data(), sizeof(postSnap.morph));
+    }
     programRevision_.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1007,10 +1200,13 @@ bool OpenAmNl3Processor::writeCurrentProgram(const juce::String &name, int categ
     }
 
     rescanUserBanks();
+    syncPatchBankManager();
     {
         std::lock_guard<std::mutex> lock(progMetaMutex_);
         compareSnapshot_ = snap;
     }
+    savedPatchHash_ = suite::fnv1a64(snap.core.data(), snap.core.size() * sizeof(int))
+                    ^ suite::fnv1a64(snap.morph.data(), sizeof(snap.morph));
     comparing_.store(false, std::memory_order_relaxed);
     return true;
 }
@@ -1048,6 +1244,7 @@ bool OpenAmNl3Processor::importSyxOrMidFile(const juce::File &file, juce::String
     const juce::File copied = destDir.getChildFile(file.getFileName());
     copied.replaceWithData(mb.getData(), mb.getSize());
     rescanUserBanks();
+    syncPatchBankManager();
     applyProgramRespectingLocks(entries[0].program, true);
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
@@ -1101,6 +1298,13 @@ void OpenAmNl3Processor::getStateInformation(juce::MemoryBlock &destData)
             auto *cmpWrap = xml->createNewChildElement("CompareSnapshot");
             cmpWrap->addChildElement(cmpXml.release());
         }
+        {
+            std::lock_guard<std::mutex> lock(settingsMutex_);
+            if (auto extXml = extSettings_.toXml())
+                xml->addChildElement(extXml.release());
+        }
+        if (auto abXml = abSlots_.toXml())
+            xml->addChildElement(abXml.release());
         copyXmlToBinary(*xml, destData);
     }
 }
@@ -1123,6 +1327,18 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
             if (auto *progXml = cmpWrap->getChildByName("OpenAMNL3Program"))
                 hasCompare = xmlToProgram(*progXml, restoredCompare);
             xml->removeChildElement(cmpWrap, true);
+        }
+
+        if (auto *extXml = xml->getChildByName("OpenAMExtendedSettings")) {
+            suite::ExtendedSettings restoredExt = getExtendedSettings();
+            restoredExt.fromXml(extXml);
+            applyExtendedSettings(restoredExt, false);
+            xml->removeChildElement(extXml, true);
+        }
+
+        if (auto *abXml = xml->getChildByName("OpenAMAbCompare")) {
+            abSlots_.fromXml(abXml);
+            xml->removeChildElement(abXml, true);
         }
 
         auto state = juce::ValueTree::fromXml(*xml);
@@ -1236,7 +1452,452 @@ UiTelemetry OpenAmNl3Processor::getTelemetry() const noexcept
     t.lastPlayedNote = telLastNote_.load(std::memory_order_relaxed);
     t.chordLearning = telChordLearning_.load(std::memory_order_relaxed);
     t.stackLearning = telStackLearning_.load(std::memory_order_relaxed);
+    t.limiterGrDb = telLimiterGrDb_.load(std::memory_order_relaxed);
+    t.clipped = telClipped_.load(std::memory_order_relaxed);
+    t.cpuLoadPct = telCpuPct_.load(std::memory_order_relaxed);
     return t;
+}
+
+void OpenAmNl3Processor::syncPatchBankManager()
+{
+    std::vector<suite::BankRecord> records;
+    {
+        std::lock_guard<std::mutex> lock(bankMutex_);
+        records.reserve(banks_.size());
+        for (size_t bi = 0; bi < banks_.size(); ++bi) {
+            const auto &b = banks_[bi];
+            suite::BankRecord br;
+            br.id = b.isFactory ? ("factory_" + juce::String(static_cast<int>(bi)))
+                                : ("user_" + sanitizeFileName(b.name));
+            br.name = b.name;
+            br.kind = b.isFactory ? suite::BankKind::Factory : suite::BankKind::User;
+            br.readOnly = b.isFactory;
+            br.originalIndex = static_cast<int>(bi);
+            br.patches.reserve(b.programs.size());
+            for (size_t si = 0; si < b.programs.size(); ++si) {
+                const auto &p = b.programs[si];
+                suite::PatchRecord pr;
+                pr.uri = br.id + "::" + juce::String(static_cast<int>(si));
+                pr.bankId = br.id;
+                pr.bankIndex = static_cast<int>(bi);
+                pr.slotIndex = static_cast<int>(si);
+                pr.name = juce::String(p.name);
+                pr.nativeCategory = nl3::CATEGORY_NAMES[std::clamp<int>(p.category, 0, nl3::N_CATEGORIES - 1)];
+                pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory, pr.name);
+                pr.contentHash = suite::fnv1a64(p.core.data(), p.core.size() * sizeof(int))
+                               ^ suite::fnv1a64(p.morph.data(), sizeof(p.morph));
+                pr.readOnly = b.isFactory;
+                br.patches.push_back(std::move(pr));
+            }
+            records.push_back(std::move(br));
+        }
+    }
+    patchManager_.setBanks(std::move(records));
+}
+
+juce::String OpenAmNl3Processor::currentPatchUri() const
+{
+    const int bi = getCurrentBankIndex();
+    const int si = getCurrentSlotIndex();
+    const auto &banks = patchManager_.banks();
+    for (const auto &b : banks) {
+        if (b.originalIndex == bi && si >= 0 && si < static_cast<int>(b.patches.size()))
+            return b.patches[static_cast<size_t>(si)].uri;
+    }
+    return "bank_" + juce::String(bi) + "::" + juce::String(si);
+}
+
+bool OpenAmNl3Processor::isPatchDirty() const noexcept
+{
+    const nl3::Program snap = getCurrentProgramSnapshot();
+    const uint64_t h = suite::fnv1a64(snap.core.data(), snap.core.size() * sizeof(int))
+                     ^ suite::fnv1a64(snap.morph.data(), sizeof(snap.morph));
+    return savedPatchHash_ != 0 && h != savedPatchHash_;
+}
+
+void OpenAmNl3Processor::revertCurrentPatch()
+{
+    nl3::Program orig;
+    {
+        std::lock_guard<std::mutex> lock(progMetaMutex_);
+        orig = compareSnapshot_;
+    }
+    applyProgramRespectingLocks(orig, true);
+    recordUndoSnapshot("revert");
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenAmNl3Processor::mutateCurrentPatch(float amount01, uint32_t seed)
+{
+    recordUndoSnapshot();
+    suite::PatchBankManager::mutateApvtsParameters(
+        apvts, amount01,
+        [this](const juce::String &pid) { return midiCc.isLocked(pid); },
+        [](const juce::String &pid) {
+            return pid.containsIgnoreCase("master") || pid.containsIgnoreCase("global")
+                || pid.containsIgnoreCase("clock") || pid.containsIgnoreCase("quality");
+        },
+        seed);
+    recordUndoSnapshot("mutate");
+    programRevision_.fetch_add(1, std::memory_order_relaxed);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenAmNl3Processor::copyPatchToClipboard()
+{
+    clipboardPatch_ = getCurrentProgramSnapshot();
+    hasClipboardPatch_ = true;
+}
+
+bool OpenAmNl3Processor::pastePatchFromClipboard()
+{
+    if (!hasClipboardPatch_)
+        return false;
+    recordUndoSnapshot();
+    applyProgramRespectingLocks(clipboardPatch_, false);
+    recordUndoSnapshot("paste");
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+    return true;
+}
+
+juce::MemoryBlock OpenAmNl3Processor::capturePatchOnlyState() const
+{
+    const nl3::Program snap = getCurrentProgramSnapshot();
+    juce::MemoryBlock mb;
+    if (auto xml = programToXml(snap))
+        copyXmlToBinary(*xml, mb);
+    return mb;
+}
+
+void OpenAmNl3Processor::applyPatchOnlyState(const juce::MemoryBlock &blob)
+{
+    auto xml = getXmlFromBinary(blob.getData(), static_cast<int>(blob.getSize()));
+    nl3::Program p;
+    if (xml != nullptr && xmlToProgram(*xml, p))
+        applyProgramRespectingLocks(p, false);
+}
+
+void OpenAmNl3Processor::recordUndoSnapshot(const juce::String &groupTag)
+{
+    if (suppressUndo_)
+        return;
+    undoManager_.pushSnapshot(capturePatchOnlyState(), groupTag);
+}
+
+bool OpenAmNl3Processor::performUndo()
+{
+    juce::MemoryBlock state;
+    if (!undoManager_.undo(state))
+        return false;
+    suppressUndo_ = true;
+    applyPatchOnlyState(state);
+    suppressUndo_ = false;
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+    return true;
+}
+
+bool OpenAmNl3Processor::performRedo()
+{
+    juce::MemoryBlock state;
+    if (!undoManager_.redo(state))
+        return false;
+    suppressUndo_ = true;
+    applyPatchOnlyState(state);
+    suppressUndo_ = false;
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+    return true;
+}
+
+void OpenAmNl3Processor::selectAbSlot(int slot)
+{
+    abSlots_.selectSlot(
+        slot,
+        [this]() { return capturePatchOnlyState(); },
+        [this](const juce::MemoryBlock &b) {
+            suppressUndo_ = true;
+            applyPatchOnlyState(b);
+            suppressUndo_ = false;
+        });
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenAmNl3Processor::copyActiveAbSlot()
+{
+    abSlots_.copyActiveToOther([this]() { return capturePatchOnlyState(); });
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+suite::ExtendedSettings OpenAmNl3Processor::getExtendedSettings() const
+{
+    std::lock_guard<std::mutex> lock(settingsMutex_);
+    return extSettings_;
+}
+
+void OpenAmNl3Processor::applyExtendedSettings(const suite::ExtendedSettings &settings, bool markDirty)
+{
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        extSettings_ = settings;
+        if (extSettings_.rt.zeroLatencyMode
+            && extSettings_.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)) {
+            extSettings_.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Brickwall);
+        }
+    }
+    refreshAudioThreadConfig();
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr
+        && juce::MessageManager::getInstance()->isThisTheMessageThread()) {
+        syncLatencyOnMessageThread();
+    }
+    if (markDirty) {
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+    }
+}
+
+void OpenAmNl3Processor::refreshAudioThreadConfig()
+{
+    suite::ExtendedSettings copy;
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        copy = extSettings_;
+        if (!tuningTable_.isCustomLoaded())
+            tuningTable_.resetTo12Tet(copy.rt.masterTuneA4Hz, copy.rt.masterTuneCents);
+    }
+
+    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(copy.rt.limiterMode));
+    safetyLimiter_.setCeilingDb(copy.rt.limiterCeilingDb);
+    safetyLimiter_.setMasterVolumeDb(copy.rt.masterVolumeDb);
+    desiredLatencySamples_.store(safetyLimiter_.latencySamples(), std::memory_order_release);
+
+    rtSettingsBuf_.publish(copy.rt);
+
+    nl3::ExtendedVoiceConfig vcfg;
+    vcfg.polyphonyOverride = copy.rt.polyphonyLimit;
+    vcfg.voiceStealMode = copy.rt.voiceStealPriority;
+    vcfg.notePriorityOverride = (copy.rt.notePriority == 0) ? -1 : copy.rt.notePriority;
+    vcfg.extraMasterTuneSemi = 12.0 * std::log2(std::clamp(copy.rt.masterTuneA4Hz, 415.0, 466.0) / 440.0)
+                             + copy.rt.masterTuneCents * 0.01;
+    for (int n = 0; n < 128; ++n) {
+        const double fracNote = tuningTable_.noteToMidiFloat(n, &mtsClient_, -1);
+        vcfg.noteOffsetSemi[static_cast<size_t>(n)] = tuningTable_.isCustomLoaded() || mtsClient_.hasMaster()
+                                                          ? (fracNote - static_cast<double>(n) - vcfg.extraMasterTuneSemi)
+                                                          : 0.0;
+    }
+    vcfg.vintageDrift = copy.rt.vintageDrift;
+    vcfg.voiceSpread = copy.rt.voiceSpread;
+    vcfg.pitchBendRangeOverride = copy.rt.pitchBendRangeOverride;
+    extVoiceCfgBuf_.publish(vcfg);
+
+    std::array<MacroRtBinding, suite::ExtendedSettings::kNumMacros> macrosRt{};
+    for (int i = 0; i < suite::ExtendedSettings::kNumMacros; ++i) {
+        const auto &src = copy.macros[static_cast<size_t>(i)];
+        auto &dst = macrosRt[static_cast<size_t>(i)];
+        dst.value = src.value;
+        for (int t = 0; t < suite::MacroSlot::kMaxTargets; ++t) {
+            dst.paramIndex[static_cast<size_t>(t)] = -1;
+            dst.depth[static_cast<size_t>(t)] = src.targets[static_cast<size_t>(t)].depth;
+            dst.bipolar[static_cast<size_t>(t)] = src.targets[static_cast<size_t>(t)].bipolar;
+            const auto &pid = src.targets[static_cast<size_t>(t)].paramId;
+            if (pid.isEmpty())
+                continue;
+            for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
+                if (paramIds_[static_cast<size_t>(id)] == pid) {
+                    dst.paramIndex[static_cast<size_t>(t)] = id;
+                    break;
+                }
+            }
+        }
+    }
+    macroRtBuf_.publish(macrosRt);
+}
+
+bool OpenAmNl3Processor::saveDefaultPreferences() const
+{
+    return getExtendedSettings().saveDefaults("OpenAM-NL3");
+}
+
+bool OpenAmNl3Processor::loadScalaFile(const juce::File &sclFile)
+{
+    if (!sclFile.existsAsFile())
+        return false;
+    const auto text = sclFile.loadFileAsString();
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        if (!tuningTable_.loadSclText(text.toStdString(), cachedKbmText_.toStdString()))
+            return false;
+        cachedSclText_ = text;
+        extSettings_.sclFilePath = sclFile.getFullPathName();
+    }
+    refreshAudioThreadConfig();
+    lastSession_.markDirty();
+    return true;
+}
+
+bool OpenAmNl3Processor::loadKbmFile(const juce::File &kbmFile)
+{
+    if (!kbmFile.existsAsFile())
+        return false;
+    const auto text = kbmFile.loadFileAsString();
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        cachedKbmText_ = text;
+        extSettings_.kbmFilePath = kbmFile.getFullPathName();
+        if (cachedSclText_.isNotEmpty())
+            tuningTable_.loadSclText(cachedSclText_.toStdString(), cachedKbmText_.toStdString());
+    }
+    refreshAudioThreadConfig();
+    lastSession_.markDirty();
+    return true;
+}
+
+bool OpenAmNl3Processor::loadTunFile(const juce::File &tunFile)
+{
+    if (!tunFile.existsAsFile())
+        return false;
+    const auto text = tunFile.loadFileAsString();
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        if (!tuningTable_.loadTunText(text.toStdString()))
+            return false;
+        extSettings_.tunFilePath = tunFile.getFullPathName();
+    }
+    refreshAudioThreadConfig();
+    lastSession_.markDirty();
+    return true;
+}
+
+void OpenAmNl3Processor::resetMicrotuning()
+{
+    {
+        std::lock_guard<std::mutex> lock(settingsMutex_);
+        cachedSclText_.clear();
+        cachedKbmText_.clear();
+        extSettings_.sclFilePath.clear();
+        extSettings_.kbmFilePath.clear();
+        extSettings_.tunFilePath.clear();
+        tuningTable_.resetTo12Tet(extSettings_.rt.masterTuneA4Hz, extSettings_.rt.masterTuneCents);
+    }
+    refreshAudioThreadConfig();
+    lastSession_.markDirty();
+}
+
+bool OpenAmNl3Processor::importAnyPatchFile(const juce::File &file, juce::String &outSummary)
+{
+    if (file.hasFileExtension("syx") || file.hasFileExtension("mid")) {
+        const bool ok = importSyxOrMidFile(file, outSummary);
+        if (ok) syncPatchBankManager();
+        return ok;
+    }
+    if (file.hasFileExtension("fxp")) {
+        juce::String pName;
+        juce::MemoryBlock chunk;
+        if (!suite::PatchBankManager::readFxpChunk(file, pName, chunk)) {
+            outSummary = "Invalid .fxp chunk file.";
+            return false;
+        }
+        setStateInformation(chunk.getData(), static_cast<int>(chunk.getSize()));
+        outSummary = "Imported FXP patch: " + (pName.isEmpty() ? file.getFileNameWithoutExtension() : pName);
+        return true;
+    }
+    if (file.hasFileExtension("zip")) {
+        const auto dest = programFolder().getChildFile(sanitizeFileName(file.getFileNameWithoutExtension()));
+        std::vector<juce::File> extracted;
+        if (!suite::PatchBankManager::extractZipToFolder(file, dest, extracted)) {
+            outSummary = "No patch files extracted from " + file.getFileName();
+            return false;
+        }
+        rescanUserBanks();
+        syncPatchBankManager();
+        outSummary = "Extracted " + juce::String(static_cast<int>(extracted.size())) + " file(s) from " + file.getFileName();
+        return true;
+    }
+    if (file.hasFileExtension("oamnl3")) {
+        auto xml = juce::XmlDocument::parse(file);
+        nl3::Program prog;
+        if (xml == nullptr || !xmlToProgram(*xml, prog)) {
+            outSummary = "Could not parse " + file.getFileName();
+            return false;
+        }
+        applyProgramRespectingLocks(prog, true);
+        outSummary = "Loaded " + juce::String(prog.name);
+        return true;
+    }
+    outSummary = "Unsupported file format: " + file.getFileExtension();
+    return false;
+}
+
+bool OpenAmNl3Processor::exportCurrentBankZip(const juce::File &destZip) const
+{
+    const auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAMNL3_ZipExport");
+    tempDir.createDirectory();
+    const nl3::Program snap = getCurrentProgramSnapshot();
+    const juce::String base = sanitizeFileName(juce::String(snap.name));
+    std::vector<juce::File> files;
+    const auto xmlF = tempDir.getChildFile(base + ".oamnl3");
+    if (auto xml = programToXml(snap); xml != nullptr && xml->writeTo(xmlF))
+        files.push_back(xmlF);
+    const auto syxF = tempDir.getChildFile(base + ".syx");
+    juce::String warn;
+    if (exportCurrentProgramSyx(syxF, warn))
+        files.push_back(syxF);
+    return suite::PatchBankManager::exportFilesToZip(destZip, files);
+}
+
+bool OpenAmNl3Processor::createUserBankFolder(const juce::String &bankName)
+{
+    const auto clean = sanitizeFileName(bankName);
+    const auto dir = programFolder().getChildFile(clean);
+    if (!dir.createDirectory())
+        return false;
+    const auto initXml = programToXml(nl3::Program::soundInit());
+    if (initXml != nullptr)
+        initXml->writeTo(dir.getChildFile("Init.oamnl3"));
+    rescanUserBanks();
+    syncPatchBankManager();
+    return true;
+}
+
+juce::File OpenAmNl3Processor::renderPreviewWav() const
+{
+    nl3::Nl3Engine offline;
+    constexpr double sr = 44100.0;
+    offline.prepare(sr);
+    offline.loadProgram(getCurrentProgramSnapshot(), false);
+    constexpr int totalSamples = static_cast<int>(sr * 2.0);
+    constexpr int holdSamples = static_cast<int>(sr * 1.1);
+    juce::AudioBuffer<float> buf(2, totalSamples);
+    buf.clear();
+    offline.noteOn(60, 108);
+    offline.process(buf.getWritePointer(0), buf.getWritePointer(1), holdSamples);
+    offline.noteOff(60);
+    offline.process(buf.getWritePointer(0) + holdSamples, buf.getWritePointer(1) + holdSamples, totalSamples - holdSamples);
+    return suite::WavDragButton::writeTempWav("OpenAM-NL3_" + getCurrentProgramDisplayName(), buf, sr);
+}
+
+juce::File OpenAmNl3Processor::renderArpMidiFile() const
+{
+    juce::MidiMessageSequence seq;
+    const uint16_t mask = getArpMask();
+    const int len = std::clamp(getArpMaskLen(), 1, 16);
+    const int chordCount = std::max(1, getChordCount());
+    const auto chordPos = getChordPositions();
+    const double stepTicks = 120.0; // 16th notes at 480 TPQ
+    for (int s = 0; s < len; ++s) {
+        if (((mask >> s) & 1u) == 0)
+            continue;
+        const int note = std::clamp(60 + static_cast<int>(chordPos[static_cast<size_t>(s % chordCount)]), 0, 127);
+        seq.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(104)), s * stepTicks);
+        seq.addEvent(juce::MidiMessage::noteOff(1, note), (s + 0.85) * stepTicks);
+    }
+    const double bpm = std::clamp(static_cast<double>(getEffectiveParamValue(nl3::P_MASTER_BPM)), 40.0, 240.0);
+    return suite::MidiDragButton::writeTempMidi("OpenAM-NL3_Arp_" + getCurrentProgramDisplayName(), seq, bpm);
 }
 
 juce::AudioProcessorEditor *OpenAmNl3Processor::createEditor()

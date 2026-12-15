@@ -168,17 +168,17 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     // 7. Worst-case 16-char LCD fit across scales 1.0, 0.75, 0.5, 0.4
     ed.setLcdOverride("WWWWWWWWWWWWWWWW", "8888888888888888");
     for (const float sc : {1.0f, 0.75f, 0.50f, 0.40f}) {
-        ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * sc)),
-                   static_cast<int>(std::round(nl3ui::PANEL_H * sc)));
+        ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * sc)), ed.totalHeightForScale(sc));
         juce::Image testImg(juce::Image::ARGB, ed.getWidth(), ed.getHeight(), true);
         juce::Graphics tg(testImg);
         ed.paintEntireComponent(tg, false);
     }
 
     // 8. Authentic Clavia Wooden Pitch Stick, Stone Mod Wheel, and 49-key Fatar Keybed interaction checks
-    ed.setSize(nl3ui::PANEL_W, nl3ui::PANEL_H);
-    auto makeMouse = [&](juce::Point<float> pos,
+    ed.setSize(nl3ui::PANEL_W, ed.totalHeightForScale(1.0f));
+    auto makeMouse = [&](juce::Point<float> panelPos,
                          juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier) {
+        const auto pos = ed.panelPtToEditorPt(panelPos);
         const auto src = juce::Desktop::getInstance().getMainMouseSource();
         return juce::MouseEvent(src, pos, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                 &ed, &ed, juce::Time::getCurrentTime(), pos,
@@ -232,6 +232,221 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     });
     const auto clearedTel = proc.getTelemetry();
     check(clearedTel.heldNotesLo == 0 && clearedTel.heldNotesHi == 0, "Keybed release leaves zero hung notes");
+
+    // 9. Phase 0 / 1 / 2 / 3 Commercial Suite & RT-Safety Regression Suite
+    {
+        // 9a. CC 121 Reset All Controllers must clear midiCc performance overrides & hwCc overrides
+        proc.prepareToPlay(48000.0, 256);
+        proc.setParamFromUi(nl3::P_FILT_RES, 20);
+        proc.midiCc.assignCc(proc.paramIdAt(nl3::P_FILT_RES), 71);
+        juce::AudioBuffer<float> audio(2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 71, 127), 0);
+        proc.processBlock(audio, midi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_RES) == 127, "CC 71 override active before CC 121");
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+        proc.processBlock(audio, midi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_RES) == 20, "CC 121 must clear midiCc performance overrides");
+        proc.midiCc.assignCc(proc.paramIdAt(nl3::P_FILT_RES), -1);
+
+        // 9b. Ignore Incoming Program Change toggle + RT-safe pollPendingAsyncUpdates
+        proc.selectBankAndSlot(0, 2);
+        auto ext = proc.getExtendedSettings();
+        ext.rt.ignoreProgramChange = true;
+        proc.applyExtendedSettings(ext);
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::programChange(1, 9), 0);
+        proc.processBlock(audio, midi);
+        proc.pollPendingAsyncUpdates();
+        check(proc.getCurrentSlotIndex() == 2, "Ignore Program Change must block incoming MIDI PC");
+        ext.rt.ignoreProgramChange = false;
+        proc.applyExtendedSettings(ext);
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::programChange(1, 9), 0);
+        proc.processBlock(audio, midi);
+        proc.pollPendingAsyncUpdates();
+        check(proc.getCurrentSlotIndex() == 9, "Enabled MIDI PC must switch slot cleanly via RT-safe poller");
+
+        // 9c. Zero-allocation MidiOutFramer: multi-block SysEx + interleaved 0xF8 realtime + running status
+        suite::MidiOutFramer<512> framer;
+        std::vector<std::vector<uint8_t>> emitted;
+        auto emitFn = [&](const uint8_t *raw, int len, int) {
+            emitted.emplace_back(raw, raw + len);
+        };
+        const uint8_t block1[] = {0xF0, 0x33, 0x00, 0xF8, 0x04, 0x01};
+        const uint8_t block2[] = {0x02, 0xF7, 0x90, 60, 100, 64, 90};
+        framer.pushBytes(block1, sizeof(block1), 0, emitFn);
+        framer.pushBytes(block2, sizeof(block2), 16, emitFn);
+        check(emitted.size() == 4, "MidiOutFramer must emit realtime, full multi-block SysEx, and 2 running-status notes");
+        check(emitted.size() >= 2 && emitted[0].size() == 1 && emitted[0][0] == 0xF8, "Interleaved 0xF8 realtime emitted intact");
+        check(emitted.size() >= 2 && emitted[1].size() == 7 && emitted[1].front() == 0xF0 && emitted[1].back() == 0xF7,
+              "Multi-block SysEx framed intact without dropping");
+        check(emitted.size() == 4 && emitted[3][0] == 0x90 && emitted[3][1] == 64 && emitted[3][2] == 90,
+              "Running status note-on framed cleanly");
+
+        // 9d. Lock-free SpscRing & TripleBuffer verification
+        suite::SpscRing<int, 8> ring;
+        for (int i = 1; i <= 5; ++i)
+            check(ring.push(i), "SpscRing push");
+        int popped = 0;
+        check(ring.pop(popped) && popped == 1, "SpscRing FIFO pop order");
+        suite::TripleBuffer<int> tb(11);
+        tb.publish(42);
+        check(tb.copyLatest() == 42, "TripleBuffer publishes latest snapshot lock-free");
+
+        // 9e. PatchBankManager: Favorites, Bank drag-reorder, Categories/Tags, Playlists, Hash Dedup, .zip/.fxp, Dirty/Revert, Mutate
+        auto &pm = proc.patchBankManager();
+        pm.setDatabaseFile(tmpRoot.getChildFile("patch-db-test.json"));
+        proc.syncPatchBankManager();
+        check(pm.banks().size() >= 2, "PatchBankManager synced embedded factory banks");
+        const auto firstBankId = pm.banks()[0].id;
+        const auto secondBankId = pm.banks()[1].id;
+        check(pm.moveBank(0, 1), "Bank reorder succeeds");
+        check(pm.banks()[0].id == secondBankId && pm.banks()[1].id == firstBankId, "Bank order updated");
+        const auto favUri = pm.banks()[0].patches[0].uri;
+        pm.setFavorite(favUri, true);
+        suite::PatchMetaOverlay ov;
+        ov.favorite = true;
+        ov.author = "Alan";
+        ov.tags.add("Warm");
+        pm.setMetadata(favUri, ov);
+        const auto plId = pm.createPlaylist("Live Set");
+        check(pm.addToPlaylist(plId, favUri, 12), "Add patch to playlist with PC 12");
+        check(pm.resolvePlaylistProgramChange(plId, 12) == favUri, "Playlist PC 12 resolves to patch URI");
+
+        // Reload DB into fresh PatchBankManager to verify disk persistence
+        suite::PatchBankManager pmReload("OpenAM-NL3");
+        pmReload.setDatabaseFile(tmpRoot.getChildFile("patch-db-test.json"));
+        pmReload.setBanks(pm.banks());
+        check(pmReload.isFavorite(favUri), "Favorites persist across DB reload");
+        check(pmReload.metadataFor(favUri).author == "Alan", "Metadata overlay persists across DB reload");
+        check(pmReload.playlists().size() == 1 && pmReload.resolvePlaylistProgramChange(plId, 12) == favUri,
+              "Playlists persist across DB reload");
+
+        // Hash deduplication test
+        suite::PatchQueryFilter dedupF;
+        dedupF.hideDuplicates = true;
+        const auto deduped = pm.query(dedupF);
+        suite::PatchQueryFilter allF;
+        const auto allP = pm.query(allF);
+        check(deduped.size() <= allP.size() && !deduped.empty(), "Hash deduplication query runs cleanly");
+
+        // Zip & FXP round-trip
+        const auto zipPath = tmpRoot.getChildFile("pack.zip");
+        check(proc.exportCurrentBankZip(zipPath) && zipPath.existsAsFile(), "Portable .zip pack export succeeded");
+        juce::MemoryBlock fxpSrc;
+        proc.getStateInformation(fxpSrc);
+        const auto fxpPath = tmpRoot.getChildFile("test.fxp");
+        check(suite::PatchBankManager::writeFxpChunk(fxpPath, 0x4F6E6C33u, "TestFXP", fxpSrc), "FXP write succeeded");
+        juce::String readFxpName;
+        juce::MemoryBlock readFxpChunk;
+        check(suite::PatchBankManager::readFxpChunk(fxpPath, readFxpName, readFxpChunk)
+              && readFxpName == "TestFXP" && readFxpChunk == fxpSrc, "FXP chunk round-trip matched");
+
+        // Dirty indicator + Revert + Lock-respecting Mutate + Clipboard Copy/Paste
+        proc.selectBankAndSlot(0, 0);
+        check(!proc.isPatchDirty(), "Freshly loaded patch is not dirty");
+        const int origCut = proc.getEffectiveParamValue(nl3::P_FILT_FREQ1);
+        proc.setParamFromUi(nl3::P_FILT_FREQ1, (origCut + 40) % 127);
+        check(proc.isPatchDirty(), "Edited patch shows dirty indicator");
+        proc.revertCurrentPatch();
+        check(!proc.isPatchDirty() && proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == origCut,
+              "Revert restores saved snapshot and clears dirty state");
+
+        proc.setParamFromUi(nl3::P_FILT_RES, 73);
+        proc.midiCc.setLocked(proc.paramIdAt(nl3::P_FILT_RES), true);
+        proc.mutateCurrentPatch(0.50f, 12345u);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_RES) == 73, "Smart Mutate must respect Lock Param");
+        proc.midiCc.setLocked(proc.paramIdAt(nl3::P_FILT_RES), false);
+
+        proc.copyPatchToClipboard();
+        const int clipCut = proc.getEffectiveParamValue(nl3::P_FILT_FREQ1);
+        proc.loadSoundInit();
+        check(proc.pastePatchFromClipboard() && proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == clipCut,
+              "Patch clipboard Copy/Paste round-trips cleanly");
+
+        // 9f. Undo/Redo + A/B Compare + ExtendedSettings + Safety Limiter PDC + Scala/TUN + Post-FX + CC Min/Max/Invert
+        proc.selectBankAndSlot(0, 0);
+        proc.recordUndoSnapshot();
+        const int beforeUndo = proc.getEffectiveParamValue(nl3::P_FILT_FREQ1);
+        const int mutatedUndo = (beforeUndo + 33) % 127;
+        proc.setParamFromUi(nl3::P_FILT_FREQ1, mutatedUndo);
+        proc.recordUndoSnapshot();
+        check(proc.performUndo() && proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == beforeUndo, "Undo restores previous value");
+        check(proc.performRedo() && proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == mutatedUndo, "Redo reapplies value");
+
+        // Dual-slot A/B Compare + State round-trip
+        proc.selectAbSlot(0);
+        proc.setParamFromUi(nl3::P_FILT_FREQ1, 31);
+        proc.selectAbSlot(1);
+        proc.setParamFromUi(nl3::P_FILT_FREQ1, 109);
+        proc.selectAbSlot(0);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 31, "A/B Compare recalls Slot A");
+        proc.selectAbSlot(1);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 109, "A/B Compare recalls Slot B");
+
+        // ExtendedSettings + Scala + Safety Limiter PDC + Post-FX + CC Min/Max/Invert round-trip
+        auto s = proc.getExtendedSettings();
+        s.rt.masterTuneA4Hz = 432.0;
+        s.rt.velocityCurve = 0.5f;
+        s.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Lookahead);
+        s.rt.postFx.enabled = true;
+        s.rt.postFx.reverbOn = true;
+        s.rt.postFx.reverbMix = 0.35f;
+        s.rt.scaleLockType = static_cast<int>(suite::ScaleLockType::Major);
+        s.macros[0].value = 0.75f;
+        s.macros[0].targets[0] = {proc.paramIdAt(nl3::P_FILT_RES), 0.25f, false};
+        s.qwertyCaptureEnabled = false;
+        proc.applyExtendedSettings(s);
+        proc.prepareToPlay(48000.0, 256);
+        check(proc.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples,
+              "Lookahead safety limiter reports exact 64-sample PDC latency");
+        s.rt.zeroLatencyMode = true;
+        proc.applyExtendedSettings(s);
+        proc.prepareToPlay(48000.0, 256);
+        check(proc.getLatencySamples() == 0, "Zero-Latency mode drops safety limiter latency to 0 samples");
+
+        // Scala parser + MTS-ESP graceful fallback + SHA-256 / CRC32 checks
+        suite::TuningTable tt;
+        const std::string scl = "! 12-tet test\nTest 12\n12\n100.0\n200.0\n300.0\n400.0\n500.0\n600.0\n700.0\n800.0\n900.0\n1000.0\n1100.0\n2/1\n";
+        check(tt.loadSclText(scl), "Scala .scl parser succeeds");
+        check(std::abs(tt.noteToHz(69, &proc.mtsClient()) - 440.0) < 0.05, "Scala A4=440Hz & MTS-ESP fallback");
+        const uint8_t abc[3] = {'a', 'b', 'c'};
+        check(suite::sha256Hex(abc, 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              "SHA-256 test vector matches NIST standard");
+        check(suite::crc32(abc, 3) == 0x352441C2u, "CRC32 test vector matches IEEE 802.3");
+
+        // CC Min/Max/Invert + state round-trip
+        proc.midiCc.assignCc(proc.paramIdAt(nl3::P_OSC1_SHAPE), 16);
+        proc.midiCc.setMappingRange(proc.paramIdAt(nl3::P_OSC1_SHAPE), 0.2f, 0.8f, true, 0.0f);
+        juce::MemoryBlock fullState;
+        proc.getStateInformation(fullState);
+        auto procRestored = std::make_unique<OpenAmNl3Processor>();
+        procRestored->setTestProgramFolder(tmpRoot.getChildFile("Programs"));
+        procRestored->setStateInformation(fullState.getData(), static_cast<int>(fullState.getSize()));
+        const auto s2 = procRestored->getExtendedSettings();
+        check(std::abs(s2.rt.masterTuneA4Hz - 432.0) < 0.01 && s2.rt.postFx.reverbOn && !s2.qwertyCaptureEnabled,
+              "ExtendedSettings round-trip through getStateInformation/setStateInformation");
+        check(procRestored->abActiveSlot() == 1, "A/B Compare active slot round-trips through state");
+        procRestored->selectAbSlot(0);
+        check(procRestored->getEffectiveParamValue(nl3::P_FILT_FREQ1) == 31, "A/B Compare Slot A survives state reload");
+        const auto maps2 = procRestored->midiCc.allMappings(true);
+        bool foundRange = false;
+        for (const auto &m : maps2) {
+            if (m.paramId == procRestored->paramIdAt(nl3::P_OSC1_SHAPE) && m.cc == 16 && m.invert && std::abs(m.minNorm - 0.2f) < 0.01f)
+                foundRange = true;
+        }
+        check(foundRange, "MIDI CC Min/Max/Invert survives state round-trip");
+
+        // Drag-to-DAW WAV & MIDI clip export
+        const auto wavFile = proc.renderPreviewWav();
+        const auto midFile = proc.renderArpMidiFile();
+        check(wavFile.existsAsFile() && wavFile.getSize() > 1000, "Drag-to-DAW preview WAV rendered cleanly");
+        check(midFile.existsAsFile() && midFile.getSize() > 16, "Drag-to-DAW arp MIDI rendered cleanly");
+        wavFile.deleteFile();
+        midFile.deleteFile();
+    }
 }
 
 } // namespace
@@ -240,10 +455,13 @@ int main(int argc, char **argv)
 {
     juce::ScopedJuceInitialiser_GUI guiInit;
 
+    bool verifyOnly = false;
     juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile("snapshots");
     for (int i = 1; i < argc; ++i) {
         if (juce::String(argv[i]) == "--out" && i + 1 < argc)
             outDir = juce::File::getCurrentWorkingDirectory().getChildFile(argv[++i]);
+        if (juce::String(argv[i]) == "--verify-only")
+            verifyOnly = true;
     }
 
     // Strict isolation: never touch real ~/Documents during snapshot or tests
@@ -260,84 +478,91 @@ int main(int argc, char **argv)
 
         runAutomatedHostAndUiChecks(proc, ed, tmpRoot);
 
-        // Reset to clean deterministic Bank 1:001 state for preview.png
-        proc.midiCc.unlockAll();
-        proc.midiCc.clearPerformance();
-        proc.selectBankAndSlot(0, 0);
-        ed.setMorphAssignModeForSnapshot(-1);
-        ed.setDemoPulseLevels(0.95f, 0.45f, 0.80f, 0.0f);
-        // Subtle live Cm9 chord + slightly engaged Stone Mod Wheel for clean hardware preview
-        const uint64_t previewChordLo = (1ULL << 48) | (1ULL << 55) | (1ULL << 58) | (1ULL << 62);
-        const uint64_t previewChordHi = (1ULL << (67 - 64));
-        ed.setDemoControllersForSnapshot(0.0f, 0.36f, previewChordLo, previewChordHi);
-        ed.setLcdOverride({}, {});
-        ed.setActivePage(0);
+        if (!verifyOnly) {
+            // Reset to clean deterministic Bank 1:001 state for preview.png
+            proc.midiCc.unlockAll();
+            proc.midiCc.clearPerformance();
+            proc.selectBankAndSlot(0, 0);
+            ed.setMorphAssignModeForSnapshot(-1);
+            ed.setDemoPulseLevels(0.95f, 0.45f, 0.80f, 0.0f);
+            const uint64_t previewChordLo = (1ULL << 48) | (1ULL << 55) | (1ULL << 58) | (1ULL << 62);
+            const uint64_t previewChordHi = (1ULL << (67 - 64));
+            ed.setDemoControllersForSnapshot(0.0f, 0.36f, previewChordLo, previewChordHi);
+            ed.setLcdOverride({}, {});
+            ed.setActivePage(0);
 
-        // 1. preview.png (1:1 FRONT)
-        ed.setSize(nl3ui::PANEL_W, nl3ui::PANEL_H);
-        savePng(ed, 1.0f, outDir.getChildFile("preview.png"));
+            // 1. preview.png (1:1 FRONT + SuiteBar + HoverInfoBar)
+            ed.setSize(nl3ui::PANEL_W, ed.totalHeightForScale(1.0f));
+            savePng(ed, 1.0f, outDir.getChildFile("preview.png"));
 
-        // 2. window075.png (0.75x default opening window) & window05.png (0.5x)
-        ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * 0.75f)),
-                   static_cast<int>(std::round(nl3ui::PANEL_H * 0.75f)));
-        savePng(ed, 1.0f, outDir.getChildFile("window075.png"));
+            // 1b. browser.png & settings.png (inspect commercial overlays!)
+            ed.setBrowserOverlayVisible(true);
+            savePng(ed, 1.0f, outDir.getChildFile("browser.png"));
+            ed.setBrowserOverlayVisible(false);
+            ed.setSettingsOverlayVisible(true);
+            savePng(ed, 1.0f, outDir.getChildFile("settings.png"));
+            ed.setSettingsOverlayVisible(false);
 
-        ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * 0.50f)),
-                   static_cast<int>(std::round(nl3ui::PANEL_H * 0.50f)));
-        savePng(ed, 1.0f, outDir.getChildFile("window05.png"));
+            // 2. window075.png (0.75x default opening window) & window05.png (0.5x)
+            ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * 0.75f)), ed.totalHeightForScale(0.75f));
+            savePng(ed, 1.0f, outDir.getChildFile("window075.png"));
 
-        // 3. lit.png & lit2x.png: showcase FM + Dual Unison (NL3 + NL2, Stack=8, Spread=75%) + active Morph spans!
-        proc.loadFmInit();
-        proc.setParamFromUi(nl3::P_OSC1_FM_AMT, 46);
-        proc.setParamFromUi(nl3::P_OSC2_FM_AMT, 58);
-        proc.setParamFromUi(nl3::P_OSCMOD_AMT, 48);
-        proc.setParamFromUi(nl3::P_OSCMIX, 36);
-        proc.setParamFromUi(nl3::P_OSC2_CARRIER_PITCH, 52); // Partial 4
-        proc.setParamFromUi(nl3::P_OSC2_MOD_PITCH, 35);     // Partial 6
-        proc.setParamFromUi(nl3::P_FILT_FREQ1, 68);
-        proc.setParamFromUi(nl3::P_FILT_RES, 54);
-        proc.setParamFromUi(nl3::P_FENV_AMT, 42);
-        proc.setParamFromUi(nl3::P_FENV_VEL, 1);
-        proc.setParamFromUi(nl3::P_FILT1_KBT, 1);
-        proc.setParamFromUi(nl3::P_NL3_UNISON, 1);
-        proc.setParamFromUi(nl3::P_NL3_UNISON_DETUNE, 48);
-        proc.setParamFromUi(nl3::P_NL2_UNISON, 1);
-        proc.setParamFromUi(nl3::P_NL2_STACK, 8);
-        proc.setParamFromUi(nl3::P_NL2_SPREAD, 75);
-        proc.setParamFromUi(nl3::P_ARP_RUN, 1);
-        proc.setParamFromUi(nl3::P_ARP_SYNC, 1);
-        proc.setParamFromUi(nl3::P_CHORD_MEM, 1);
-        std::array<int8_t, nl3::MAX_CHORD_NOTES> litChord = {-12, 0, 0, 7, 12};
-        proc.setChordMemoryFromUi(5, litChord);
-        proc.setArpMaskFromUi(0xD75A, 14);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_FILT_FREQ1), 46);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_OSCMOD), 52);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_OSC1_SHAPE), 40);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_FILT_RES), -34);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_VELOCITY, nl3::MS_OUTPUT_LVL), 28);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_VELOCITY, nl3::MS_OSC2_SHAPE), 36);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_KEYBOARD, nl3::MS_FILT_FREQ1), 24);
-        proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_ATOUCH, nl3::MS_LFO1_AMT), 55);
+            ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * 0.50f)), ed.totalHeightForScale(0.50f));
+            savePng(ed, 1.0f, outDir.getChildFile("window05.png"));
 
-        ed.setDemoPulseLevels(1.0f, 0.85f, 0.95f, 1.0f);
-        ed.setDemoControllersForSnapshot(0.26f, 0.64f, previewChordLo, previewChordHi);
-        ed.setMorphAssignModeForSnapshot(nl3::MORPH_WHEEL);
-        ed.setLcdOverride("Whl: Flt1 +46", "Stack: 8 Voices");
-        ed.setActivePage(0);
-        ed.setSize(nl3ui::PANEL_W, nl3ui::PANEL_H);
-        savePng(ed, 1.0f, outDir.getChildFile("lit.png"));
-        savePng(ed, 2.0f, outDir.getChildFile("lit2x.png"));
+            // 3. lit.png & lit2x.png
+            proc.loadFmInit();
+            proc.setParamFromUi(nl3::P_OSC1_FM_AMT, 46);
+            proc.setParamFromUi(nl3::P_OSC2_FM_AMT, 58);
+            proc.setParamFromUi(nl3::P_OSCMOD_AMT, 48);
+            proc.setParamFromUi(nl3::P_OSCMIX, 36);
+            proc.setParamFromUi(nl3::P_OSC2_CARRIER_PITCH, 52);
+            proc.setParamFromUi(nl3::P_OSC2_MOD_PITCH, 35);
+            proc.setParamFromUi(nl3::P_FILT_FREQ1, 68);
+            proc.setParamFromUi(nl3::P_FILT_RES, 54);
+            proc.setParamFromUi(nl3::P_FENV_AMT, 42);
+            proc.setParamFromUi(nl3::P_FENV_VEL, 1);
+            proc.setParamFromUi(nl3::P_FILT1_KBT, 1);
+            proc.setParamFromUi(nl3::P_NL3_UNISON, 1);
+            proc.setParamFromUi(nl3::P_NL3_UNISON_DETUNE, 48);
+            proc.setParamFromUi(nl3::P_NL2_UNISON, 1);
+            proc.setParamFromUi(nl3::P_NL2_STACK, 8);
+            proc.setParamFromUi(nl3::P_NL2_SPREAD, 75);
+            proc.setParamFromUi(nl3::P_ARP_RUN, 1);
+            proc.setParamFromUi(nl3::P_ARP_SYNC, 1);
+            proc.setParamFromUi(nl3::P_CHORD_MEM, 1);
+            std::array<int8_t, nl3::MAX_CHORD_NOTES> litChord = {-12, 0, 0, 7, 12};
+            proc.setChordMemoryFromUi(5, litChord);
+            proc.setArpMaskFromUi(0xD75A, 14);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_FILT_FREQ1), 46);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_OSCMOD), 52);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_OSC1_SHAPE), 40);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_FILT_RES), -34);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_VELOCITY, nl3::MS_OUTPUT_LVL), 28);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_VELOCITY, nl3::MS_OSC2_SHAPE), 36);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_KEYBOARD, nl3::MS_FILT_FREQ1), 24);
+            proc.setParamFromUi(nl3::morphParamId(nl3::MORPH_ATOUCH, nl3::MS_LFO1_AMT), 55);
 
-        // 4. EDIT Views 1, 2, 3 at 1:1
-        ed.setMorphAssignModeForSnapshot(-1);
-        ed.setLcdOverride("Prg 1:001   120", "Init FM sound");
-        ed.setActivePage(1);
-        ed.setEditTab(0);
-        savePng(ed, 1.0f, outDir.getChildFile("edit.png"));
-        ed.setEditTab(1);
-        savePng(ed, 1.0f, outDir.getChildFile("edit2.png"));
-        ed.setEditTab(2);
-        savePng(ed, 1.0f, outDir.getChildFile("edit3.png"));
+            ed.setDemoPulseLevels(1.0f, 0.85f, 0.95f, 1.0f);
+            ed.setDemoControllersForSnapshot(0.26f, 0.64f, previewChordLo, previewChordHi);
+            ed.setMorphAssignModeForSnapshot(nl3::MORPH_WHEEL);
+            ed.setLcdOverride("Whl: Flt1 +46", "Stack: 8 Voices");
+            ed.setActivePage(0);
+            ed.setSize(nl3ui::PANEL_W, ed.totalHeightForScale(1.0f));
+            savePng(ed, 1.0f, outDir.getChildFile("lit.png"));
+            savePng(ed, 2.0f, outDir.getChildFile("lit2x.png"));
+
+            // 4. EDIT Views 1, 2, 3 at 1:1
+            ed.setMorphAssignModeForSnapshot(-1);
+            ed.setLcdOverride("Prg 1:001   120", "Init FM sound");
+            ed.setActivePage(1);
+            ed.setEditTab(0);
+            savePng(ed, 1.0f, outDir.getChildFile("edit.png"));
+            ed.setEditTab(1);
+            savePng(ed, 1.0f, outDir.getChildFile("edit2.png"));
+            ed.setEditTab(2);
+            savePng(ed, 1.0f, outDir.getChildFile("edit3.png"));
+        }
     }
 
     tmpRoot.deleteRecursively();

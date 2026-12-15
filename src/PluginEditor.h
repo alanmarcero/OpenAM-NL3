@@ -3,14 +3,19 @@
 #pragma once
 #include "PluginProcessor.h"
 #include "WindowSize.h"
+#include "suite/ExtendedSettingsDialog.h"
+#include "suite/PatchBrowserComponent.h"
+#include "suite/SuiteToolbar.h"
 #include "ui/EditViews.h"
 #include "ui/Look.h"
 #include "ui/Render.h"
 #include <array>
+#include <memory>
 #include <vector>
 
 class OpenAmNl3Editor final : public juce::AudioProcessorEditor,
                               public juce::SettableTooltipClient,
+                              public juce::FileDragAndDropTarget,
                               private juce::Timer
 {
 public:
@@ -29,6 +34,8 @@ public:
     bool keyPressed(const juce::KeyPress &key) override;
     bool keyStateChanged(bool isKeyDown) override;
     void focusLost(FocusChangeType cause) override;
+    bool isInterestedInFileDrag(const juce::StringArray &files) override;
+    void filesDropped(const juce::StringArray &files, int x, int y) override;
 
     // Deterministic hooks for headless snapshot & verification harness (tools/snapshot.cpp)
     void setFrozenForSnapshot(bool freeze);
@@ -38,6 +45,12 @@ public:
     void setMorphAssignModeForSnapshot(int morphGroup);
     void setDemoPulseLevels(float lfo1, float lfo2, float modEnv, float midiIn);
     void setDemoControllersForSnapshot(float pitch, float mod, uint64_t notesLo, uint64_t notesHi);
+    void setBrowserOverlayVisible(bool visible);
+    void setSettingsOverlayVisible(bool visible);
+    juce::Point<float> panelPtToEditorPt(juce::Point<float> panelPx) const noexcept;
+    int topChromeHeight() const noexcept { return suite::SuiteToolbar::kBarHeight; }
+    int bottomChromeHeight() const noexcept { return hoverBarEnabled_ ? suite::HoverInfoBar::kBarHeight : 0; }
+    int totalHeightForScale(float scale) const noexcept;
     static juce::Rectangle<float> pitchStickSlotPx() noexcept;
     static juce::Rectangle<float> modWheelSlotPx() noexcept;
     static juce::Point<float> keyCenterPx(int key0to48) noexcept;
@@ -103,6 +116,11 @@ private:
 
     void handleButtonClick(const ButtonDef &b, bool shiftHeld);
     void showProgramBrowserMenu();
+    void openPatchBrowserOverlay();
+    void openExtendedSettingsOverlay();
+    void applyScalePreset(float scaleOrFit);
+    void applyUiPreferencesFromSettings(const suite::ExtendedSettings &s);
+    void updateHoverInfoForParam(int pid, const juce::String &fallbackDesc = {});
     void showWriteDialog();
     void showImportDialog();
     void showInitMenu();
@@ -117,11 +135,21 @@ private:
     OpenAmNl3Processor &proc_;
     nl3ui::Look look_;
     nl3ui::EditViewsPanel editViews_;
+    std::unique_ptr<suite::SuiteToolbar> suiteToolbar_;
+    suite::HoverInfoBar hoverInfoBar_;
+    std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
+    std::unique_ptr<suite::ExtendedSettingsDialog> settingsDialog_;
     std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
     juce::ComponentBoundsConstrainer constrainer_;
+    std::unique_ptr<juce::FileChooser> suiteFileChooser_;
 
     juce::Image bgCache_;
     float bgCacheScale_ = 0.0f;
+    bool qwertyCaptureEnabled_ = false;
+    bool scrollWheelEnabled_ = true;
+    bool hoverBarEnabled_ = true;
+    bool keyboardVisible_ = true;
+    suite::UiTheme uiTheme_ = suite::UiTheme::Original;
 
     std::vector<EncoderDef> encoders_;
     std::vector<TopKnobDef> topKnobs_;

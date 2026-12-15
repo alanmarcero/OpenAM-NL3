@@ -46,6 +46,7 @@ struct VoiceRenderContext
     int f2Target = P_OSC2_FINE;
     bool isDistLp = false;
     double glideSemiPerSample = 1.0;
+    double vintageDriftCents = 0.0; // Adjustable analog drift scaling (0 = classic default)
 };
 
 class Nl3Voice
@@ -87,6 +88,12 @@ public:
         driftInc_ = 0.0;
         driftDepthCents_ = 0.0;
         cachedDriftCents_ = 0.0;
+        voiceNoteOffsetSemi_ = 0.0;
+        mpeChannel_ = 0;
+        mpePitchBendSemi_ = 0.0;
+        mpeSlide01_ = 0.0;
+        mpePressure01_ = 0.0;
+        polyAftertouch01_ = 0.0;
         age_ = 0;
         ctrlCountdown_ = 0;
         ampEnv_.reset();
@@ -131,14 +138,19 @@ public:
             dcPrevY_ = 0.0;
             driftDepthCents_ = randomizePhase ? 0.45 : 0.0;
             cachedDriftCents_ = 0.0;
-            if (randomizePhase) {
+            {
                 uint32_t h = (seedOffset + 1U) * 2654435761U;
                 h ^= h >> 16;
                 driftPhase_ = static_cast<double>(h & 0xFFFFU) * (1.0 / 65536.0);
                 const double rateHz = 0.17 + 0.30 * (static_cast<double>((h >> 16) & 0xFFFFU) * (1.0 / 65536.0));
                 driftInc_ = rateHz * static_cast<double>(CTRL_INTERVAL) * invSr_;
-                cachedDriftCents_ = driftDepthCents_ * std::sin(tables::TWO_PI * driftPhase_);
+                if (randomizePhase)
+                    cachedDriftCents_ = driftDepthCents_ * std::sin(tables::TWO_PI * driftPhase_);
             }
+            mpePitchBendSemi_ = 0.0;
+            mpeSlide01_ = 0.0;
+            mpePressure01_ = 0.0;
+            polyAftertouch01_ = 0.0;
             ampEnv_.trigger(false);
             filtEnv_.trigger(false);
             modEnv_.trigger(false);
@@ -228,6 +240,13 @@ public:
     double currentPitch() const noexcept { return currentPitch_; }
     double ampLevel() const noexcept { return ampEnv_.level(); }
     uint64_t age() const noexcept { return age_; }
+    int mpeChannel() const noexcept { return mpeChannel_; }
+    void setMpeChannel(int ch) noexcept { mpeChannel_ = ch; }
+    void setNoteTuningOffsetSemi(double offsetSemi) noexcept { voiceNoteOffsetSemi_ = offsetSemi; ctrlCountdown_ = 0; }
+    void setPolyAftertouch(double val01) noexcept { polyAftertouch01_ = std::clamp(val01, 0.0, 1.0); ctrlCountdown_ = 0; }
+    void setMpePitchBendSemi(double semi) noexcept { mpePitchBendSemi_ = semi; ctrlCountdown_ = 0; }
+    void setMpeSlide(double val01) noexcept { mpeSlide01_ = std::clamp(val01, 0.0, 1.0); ctrlCountdown_ = 0; }
+    void setMpePressure(double val01) noexcept { mpePressure01_ = std::clamp(val01, 0.0, 1.0); ctrlCountdown_ = 0; }
 
     // Process a cache-hot chunk of samples into sumL/sumR with fixed 16-sample control-rate caching.
     void processChunk(const Program &p, const VoiceRenderContext &ctx,
@@ -481,8 +500,10 @@ private:
                 morphCached_.slotVal[static_cast<size_t>(s)] = base;
                 continue;
             }
-            const double delta = ctx.wheel * static_cast<double>(p.morph[MORPH_WHEEL][static_cast<size_t>(s)])
-                               + ctx.atouch * static_cast<double>(p.morph[MORPH_ATOUCH][static_cast<size_t>(s)])
+            const double effWheel = std::max(ctx.wheel, mpeSlide01_);
+            const double effAt = std::max({ctx.atouch, mpePressure01_, polyAftertouch01_});
+            const double delta = effWheel * static_cast<double>(p.morph[MORPH_WHEEL][static_cast<size_t>(s)])
+                               + effAt * static_cast<double>(p.morph[MORPH_ATOUCH][static_cast<size_t>(s)])
                                + velocity01_ * static_cast<double>(p.morph[MORPH_VELOCITY][static_cast<size_t>(s)])
                                + kbdSrc * static_cast<double>(p.morph[MORPH_KEYBOARD][static_cast<size_t>(s)]);
             morphCached_.slotVal[static_cast<size_t>(s)] = std::clamp(base + delta, 0.0, 127.0);
@@ -507,15 +528,17 @@ private:
         menvAmtCached_ = morphCached_.slotVal[MS_MENV_AMT];
         fEnvAmtCached_ = morphCached_.slotVal[MS_FENV_AMT] * ((p.core[P_FENV_VEL] != 0) ? velocity01_ : 1.0);
 
-        if (driftDepthCents_ > 0.0) {
+        const double effDriftDepth = std::max(driftDepthCents_, ctx.vintageDriftCents);
+        if (effDriftDepth > 0.0) {
             driftPhase_ += driftInc_;
             if (driftPhase_ >= 1.0)
                 driftPhase_ -= std::floor(driftPhase_);
-            cachedDriftCents_ = driftDepthCents_ * std::sin(tables::TWO_PI * driftPhase_);
+            cachedDriftCents_ = effDriftDepth * std::sin(tables::TWO_PI * driftPhase_);
         }
 
         const double octaveShiftSemi = static_cast<double>((p.core[P_OCTAVE_SHIFT] - 2) * 12);
-        const double commonNote = currentPitch_ + octaveShiftSemi + ctx.pitchBendSemi
+        const double commonNote = currentPitch_ + voiceNoteOffsetSemi_ + octaveShiftSemi
+                                + ctx.pitchBendSemi + mpePitchBendSemi_
                                 + ctx.masterTuneSemi + ((stackDetuneCents_ + cachedDriftCents_) * 0.01);
         const double baseHz = tables::midiNoteToHz(commonNote);
 
@@ -642,6 +665,12 @@ private:
     double driftInc_ = 0.0;
     double driftDepthCents_ = 0.0;
     double cachedDriftCents_ = 0.0;
+    double voiceNoteOffsetSemi_ = 0.0;
+    int mpeChannel_ = 0;
+    double mpePitchBendSemi_ = 0.0;
+    double mpeSlide01_ = 0.0;
+    double mpePressure01_ = 0.0;
+    double polyAftertouch01_ = 0.0;
     uint64_t age_ = 0;
 
     int ctrlCountdown_ = 0;

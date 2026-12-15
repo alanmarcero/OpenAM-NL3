@@ -7,8 +7,18 @@
 #include "Nl3Params.h"
 #include "Nl3Program.h"
 #include "Nl3Syx.h"
+#include "suite/AbSlots.h"
+#include "suite/ExtendedSettings.h"
 #include "suite/LastSessionState.h"
+#include "suite/LockFreeQueue.h"
 #include "suite/MidiCcMapping.h"
+#include "suite/MidiOutFramer.h"
+#include "suite/ParameterUndo.h"
+#include "suite/PatchBankManager.h"
+#include "suite/PostFxRack.h"
+#include "suite/SafetyLimiter.h"
+#include "suite/StandaloneAudioBridge.h"
+#include "suite/WavDragButton.h"
 
 #include <array>
 #include <atomic>
@@ -41,9 +51,13 @@ struct UiTelemetry
     int lastPlayedNote = 60;
     bool chordLearning = false;
     bool stackLearning = false;
+    float limiterGrDb = 0.0f;
+    bool clipped = false;
+    float cpuLoadPct = 0.0f;
 };
 
-class OpenAmNl3Processor final : public juce::AudioProcessor
+class OpenAmNl3Processor final : public juce::AudioProcessor,
+                                 private juce::Timer
 {
 public:
     OpenAmNl3Processor();
@@ -59,7 +73,7 @@ public:
 
     const juce::String getName() const override { return "OpenAM-NL3"; }
     bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 4.0; }
 
@@ -131,6 +145,47 @@ public:
     bool writeCurrentProgram(const juce::String &name, int category, bool alsoExportSyx, juce::String &outMessage);
     bool exportCurrentProgramSyx(const juce::File &destFile, juce::String &outWarning) const;
     bool importSyxOrMidFile(const juce::File &file, juce::String &outSummary);
+    bool importAnyPatchFile(const juce::File &file, juce::String &outSummary);
+    bool exportCurrentBankZip(const juce::File &destZip) const;
+    bool createUserBankFolder(const juce::String &bankName);
+
+    // Commercial Suite: PatchBankManager, Undo/Redo, A/B Compare, ExtendedSettings, Tuning, Mutate, Clipboard, Drag-to-DAW
+    suite::PatchBankManager &patchBankManager() noexcept { return patchManager_; }
+    const suite::PatchBankManager &patchBankManager() const noexcept { return patchManager_; }
+    void syncPatchBankManager();
+    juce::String currentPatchUri() const;
+    bool isPatchDirty() const noexcept;
+    void revertCurrentPatch();
+    void mutateCurrentPatch(float amount01, uint32_t seed = 0);
+    void copyPatchToClipboard();
+    bool pastePatchFromClipboard();
+    bool hasClipboardPatch() const noexcept { return hasClipboardPatch_; }
+
+    void recordUndoSnapshot(const juce::String &groupTag = {});
+    bool canUndo() const noexcept { return undoManager_.canUndo(); }
+    bool canRedo() const noexcept { return undoManager_.canRedo(); }
+    bool performUndo();
+    bool performRedo();
+
+    int abActiveSlot() const noexcept { return abSlots_.activeSlot(); }
+    void selectAbSlot(int slot);
+    void copyActiveAbSlot();
+
+    suite::ExtendedSettings getExtendedSettings() const;
+    void applyExtendedSettings(const suite::ExtendedSettings &settings, bool markDirty = true);
+    bool saveDefaultPreferences() const;
+    bool loadScalaFile(const juce::File &sclFile);
+    bool loadKbmFile(const juce::File &kbmFile);
+    bool loadTunFile(const juce::File &tunFile);
+    void resetMicrotuning();
+    const suite::MtsEspClient &mtsClient() const noexcept { return mtsClient_; }
+    const suite::TuningTable &tuningTable() const noexcept { return tuningTable_; }
+
+    juce::File renderPreviewWav() const;
+    juce::File renderArpMidiFile() const;
+
+    // Public message-thread poller (also driven automatically by 30Hz timer; safe for deterministic headless tests)
+    void pollPendingAsyncUpdates();
 
     // UI persisted view preferences
     std::atomic<int> uiPage{0};       // 0 = FRONT, 1 = EDIT
@@ -183,7 +238,11 @@ private:
     void applyProgramRespectingLocks(const nl3::Program &prog, bool updateSavedSnapshot);
     void pushCommand(const AudioCommand &cmd) noexcept;
     void drainAudioCommands() noexcept;
-    void pollPendingAsyncUpdates();
+    void timerCallback() override;
+    void refreshAudioThreadConfig();
+    void syncLatencyOnMessageThread();
+    juce::MemoryBlock capturePatchOnlyState() const;
+    void applyPatchOnlyState(const juce::MemoryBlock &blob);
 
     nl3::Nl3Engine engine_;
     std::array<std::atomic<float> *, nl3::N_TOTAL_PARAMS> rawParams_ = {};
@@ -242,7 +301,43 @@ private:
     std::atomic<int> telLastNote_{60};
     std::atomic<bool> telChordLearning_{false};
     std::atomic<bool> telStackLearning_{false};
+    std::atomic<float> telLimiterGrDb_{0.0f};
+    std::atomic<bool> telClipped_{false};
+    std::atomic<float> telCpuPct_{0.0f};
     std::atomic<bool> pendingFullSync_{false};
+    std::atomic<int> desiredLatencySamples_{0};
+
+    // Extended Settings, Tuning, MTS-ESP, Post-FX, Safety Limiter, Undo, A/B, Patch DB
+    mutable std::mutex settingsMutex_;
+    suite::ExtendedSettings extSettings_;
+    suite::TripleBuffer<suite::RtSettings> rtSettingsBuf_;
+    suite::RtSettings rtSettingsAudio_{};
+    suite::TuningTable tuningTable_;
+    suite::MtsEspClient mtsClient_;
+    juce::String cachedSclText_;
+    juce::String cachedKbmText_;
+    suite::TripleBuffer<nl3::ExtendedVoiceConfig> extVoiceCfgBuf_;
+    suite::SafetyLimiter safetyLimiter_;
+    suite::PostFxRack postFx_;
+
+    struct MacroRtBinding
+    {
+        float value = 0.0f;
+        std::array<int, suite::MacroSlot::kMaxTargets> paramIndex{{-1, -1, -1, -1}};
+        std::array<float, suite::MacroSlot::kMaxTargets> depth{{0.0f, 0.0f, 0.0f, 0.0f}};
+        std::array<bool, suite::MacroSlot::kMaxTargets> bipolar{{false, false, false, false}};
+    };
+    suite::TripleBuffer<std::array<MacroRtBinding, suite::ExtendedSettings::kNumMacros>> macroRtBuf_;
+    std::array<MacroRtBinding, suite::ExtendedSettings::kNumMacros> macroRtAudio_{};
+
+    suite::PatchBankManager patchManager_{"OpenAM-NL3"};
+    suite::StateUndoManager undoManager_;
+    suite::AbCompareSlots abSlots_;
+    nl3::Program clipboardPatch_;
+    bool hasClipboardPatch_ = false;
+    uint64_t savedPatchHash_ = 0;
+    double currentSampleRate_ = 48000.0;
+    bool suppressUndo_ = false;
 
     static constexpr int HOST_PROGRAMS = 512;
     suite::LastSessionState lastSession_{*this, "OpenAM-NL3"};
