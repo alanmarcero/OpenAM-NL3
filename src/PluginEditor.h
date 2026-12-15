@@ -142,6 +142,7 @@ private:
     juce::String lcdTempL1_;
     juce::String lcdTempL2_;
     int lcdTempTicks_ = 0;
+    bool inCtor_ = true;
     bool frozenSnapshot_ = false;
     float demoLfo1_ = 0.0f;
     float demoLfo2_ = 0.0f;

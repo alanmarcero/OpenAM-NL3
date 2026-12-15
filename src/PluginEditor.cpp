@@ -99,9 +99,13 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
     setConstrainer(&constrainer_);
     setResizable(true, true);
 
-    const float savedScale = std::clamp(proc_.windowScale.load(std::memory_order_relaxed), 0.40f, 1.60f);
+    const float initialScale = proc_.windowScaleSet.load(std::memory_order_relaxed)
+        ? proc_.windowScale.load(std::memory_order_relaxed)
+        : static_cast<float>(winsize::last("OpenAM-NL3", 0.75));
+    const float savedScale = std::clamp(initialScale, 0.40f, 1.60f);
     setSize(static_cast<int>(std::round(nl3ui::PANEL_W * savedScale)),
             static_cast<int>(std::round(nl3ui::PANEL_H * savedScale)));
+    inCtor_ = false;
 
     startTimerHz(30);
 }
@@ -232,7 +236,12 @@ void OpenAmNl3Editor::buildControlDefs()
 void OpenAmNl3Editor::resized()
 {
     const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
-    proc_.windowScale.store(scale, std::memory_order_relaxed);
+    if (!inCtor_ && !frozenSnapshot_) {
+        proc_.windowScale.store(scale, std::memory_order_relaxed);
+        proc_.windowScaleSet.store(true, std::memory_order_relaxed);
+        winsize::remember("OpenAM-NL3", static_cast<double>(scale));
+        proc_.markSessionStateDirty();
+    }
 
     // Position 3-view EDIT panel over the exact bottom sound-engine zone, scaled with editor
     const int ex = static_cast<int>(std::round(24.0f * scale));
@@ -770,6 +779,15 @@ void OpenAmNl3Editor::timerCallback()
 
     if (lcdTempTicks_ > 0)
         --lcdTempTicks_;
+
+    const int desiredPage = std::clamp(proc_.uiPage.load(std::memory_order_relaxed), 0, 1);
+    if (desiredPage != uiPage_) {
+        uiPage_ = desiredPage;
+        editViews_.setVisible(uiPage_ == 1);
+    }
+    const int desiredTab = std::clamp(proc_.editSubTab.load(std::memory_order_relaxed), 0, 2);
+    if (desiredTab != editViews_.activeTab())
+        editViews_.setActiveTab(desiredTab);
 
     repaint();
     if (uiPage_ == 1)
@@ -1626,6 +1644,8 @@ void OpenAmNl3Editor::setActivePage(int page)
     uiPage_ = std::clamp(page, 0, 1);
     proc_.uiPage.store(uiPage_, std::memory_order_relaxed);
     editViews_.setVisible(uiPage_ == 1);
+    if (!frozenSnapshot_)
+        proc_.markSessionStateDirty();
     repaint();
 }
 

@@ -94,15 +94,48 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     juce::MemoryBlock stateBlob;
     proc.getStateInformation(stateBlob);
 
-    OpenAmNl3Processor proc2;
-    proc2.setTestProgramFolder(tmpRoot.getChildFile("Programs"));
-    proc2.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
-    check(proc2.getEffectiveParamValue(nl3::P_NL2_STACK) == 12, "State round-trip NL2 Stack failed");
-    check(proc2.getEffectiveParamValue(nl3::P_NL2_SPREAD) == 85, "State round-trip NL2 Spread failed");
-    check(proc2.getArpMask() == 0xA55A && proc2.getArpMaskLen() == 12, "State round-trip Arp Mask failed");
-    check(proc2.getChordCount() == 4 && proc2.getChordPositions()[2] == 7, "State round-trip Chord Memory failed");
-    check(proc2.midiCc.assignment(proc2.paramIdAt(nl3::P_OSCMOD_AMT)) == 21, "State round-trip MidiCcMapping failed");
-    check(proc2.midiCc.isLocked(proc2.paramIdAt(nl3::P_NL2_STACK)), "State round-trip Lock Param failed");
+    auto proc2 = std::make_unique<OpenAmNl3Processor>();
+    proc2->setTestProgramFolder(tmpRoot.getChildFile("Programs"));
+    proc2->setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    check(proc2->getEffectiveParamValue(nl3::P_NL2_STACK) == 12, "State round-trip NL2 Stack failed");
+    check(proc2->getEffectiveParamValue(nl3::P_NL2_SPREAD) == 85, "State round-trip NL2 Spread failed");
+    check(proc2->getArpMask() == 0xA55A && proc2->getArpMaskLen() == 12, "State round-trip Arp Mask failed");
+    check(proc2->getChordCount() == 4 && proc2->getChordPositions()[2] == 7, "State round-trip Chord Memory failed");
+    check(proc2->midiCc.assignment(proc2->paramIdAt(nl3::P_OSCMOD_AMT)) == 21, "State round-trip MidiCcMapping failed");
+    check(proc2->midiCc.isLocked(proc2->paramIdAt(nl3::P_NL2_STACK)), "State round-trip Lock Param failed");
+
+    // 4b. Last-session restart persistence (simulated DAW reset / Standalone restart in isolated temp file)
+    {
+        const juce::File sessionFile = tmpRoot.getChildFile("last-state-test.bin");
+        {
+            auto pA = std::make_unique<OpenAmNl3Processor>();
+            pA->setTestProgramFolder(tmpRoot.getChildFile("Programs"));
+            pA->lastSessionForTesting().enableForTesting(sessionFile);
+            pA->selectBankAndSlot(1, 7);
+            pA->setParamFromUi(nl3::P_FILT_FREQ1, 113);
+            pA->setParamFromUi(nl3::P_FILT_RES, 91);
+            pA->setParamFromUi(nl3::P_NL2_UNISON, 1);
+            pA->setParamFromUi(nl3::P_NL2_STACK, 10);
+            pA->toggleSectionMuteBit(nl3::MUTE_OSC2);
+            check(pA->lastSessionForTesting().isDirty(), "LastSessionState must mark dirty after patch/param edit");
+        } // destructor flushes sessionFile automatically
+
+        check(sessionFile.existsAsFile(), "LastSessionState must write state file on restart/shutdown");
+
+        auto pB = std::make_unique<OpenAmNl3Processor>();
+        pB->setTestProgramFolder(tmpRoot.getChildFile("Programs"));
+        pB->lastSessionForTesting().enableForTesting(sessionFile);
+        check(pB->getCurrentBankIndex() == 1 && pB->getCurrentSlotIndex() == 7,
+              "Restart must recall last bank and patch slot");
+        check(pB->getEffectiveParamValue(nl3::P_FILT_FREQ1) == 113,
+              "Restart must recall edited patch filter cutoff");
+        check(pB->getEffectiveParamValue(nl3::P_FILT_RES) == 91,
+              "Restart must recall edited patch filter resonance");
+        check(pB->getEffectiveParamValue(nl3::P_NL2_STACK) == 10,
+              "Restart must recall edited NL2 Unison Stack");
+        check((pB->getSectionMuteMask() & nl3::MUTE_OSC2) != 0,
+              "Restart must recall section mute mask");
+    }
 
     // 5. Isolated WRITE (.oamnl3 + sibling NL3 SysEx/.syx + extended warning) & zip IMPORT
     juce::String writeMsg;
@@ -159,7 +192,8 @@ int main(int argc, char **argv)
     tmpRoot.createDirectory();
 
     {
-        OpenAmNl3Processor proc;
+        auto procPtr = std::make_unique<OpenAmNl3Processor>();
+        auto &proc = *procPtr;
         proc.setTestProgramFolder(tmpRoot.getChildFile("Programs"));
         OpenAmNl3Editor ed(proc);
         ed.setFrozenForSnapshot(true);
