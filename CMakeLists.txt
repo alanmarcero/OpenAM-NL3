@@ -5,9 +5,6 @@ cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
-    if(NOT CMAKE_OSX_ARCHITECTURES)
-        set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
-    endif()
 endif()
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -18,6 +15,9 @@ string(STRIP "${PLUGIN_VERSION}" PLUGIN_VERSION)
 project(OpenAMNL3 VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(OpenAMSuite)
 
 set(OPENAMNL3_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: fetch from GitHub)")
 if(OPENAMNL3_JUCE_DIR)
@@ -49,9 +49,9 @@ juce_add_plugin(OpenAMNL3
     FORMATS ${OPENAMNL3_FORMATS}
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
-    NEEDS_MIDI_OUTPUT FALSE
+    NEEDS_MIDI_OUTPUT TRUE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Synth
     AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -102,15 +102,10 @@ target_link_libraries(OpenAMNL3 PRIVATE
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
 
-if(APPLE)
-    foreach(_nl3_bundle_target OpenAMNL3_VST3 OpenAMNL3_AU OpenAMNL3_Standalone)
-        if(TARGET ${_nl3_bundle_target})
-            add_custom_command(TARGET ${_nl3_bundle_target} POST_BUILD
-                COMMAND codesign --force --deep --sign - $<TARGET_BUNDLE_DIR:${_nl3_bundle_target}>
-                COMMENT "Ad-hoc signing ${_nl3_bundle_target} bundle")
-        endif()
-    endforeach()
-endif()
+openam_configure_audio_drivers(OpenAMNL3)
+openam_attach_low_latency_standalone(OpenAMNL3 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+openam_add_clap_target(OpenAMNL3 "com.alanmarcero.openamnl3" instrument synthesizer polyphonic stereo)
+openam_sign_macos_bundles(OpenAMNL3)
 
 # Headless deterministic renderer & host/UI verifier: -DOPENAMNL3_SNAPSHOT=ON
 option(OPENAMNL3_SNAPSHOT "Build OpenAMNL3Shot deterministic snapshot & UI verification tool" OFF)
@@ -128,4 +123,27 @@ if(OPENAMNL3_SNAPSHOT)
         OpenAMNL3Data
         juce::juce_audio_utils
         juce::juce_recommended_config_flags)
+endif()
+
+# Uniform CTest integration (pure C++17 DSP/MIDI/SysEx tests + optional snapshot verifier)
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(nl3_sysex_tests
+        tests/sysex_tests.cpp dsp/Nl3Params.cpp dsp/Nl3Program.cpp dsp/Nl3Syx.cpp)
+    target_include_directories(nl3_sysex_tests PRIVATE dsp)
+    add_test(NAME sysex_tests COMMAND nl3_sysex_tests)
+
+    add_executable(nl3_midi_tests
+        tests/midi_tests.cpp dsp/Nl3Params.cpp dsp/Nl3Midi.cpp)
+    target_include_directories(nl3_midi_tests PRIVATE dsp)
+    add_test(NAME midi_tests COMMAND nl3_midi_tests)
+
+    add_executable(nl3_engine_tests
+        tests/engine_tests.cpp dsp/Nl3Params.cpp dsp/Nl3Program.cpp dsp/Nl3Syx.cpp dsp/Nl3Engine.cpp)
+    target_include_directories(nl3_engine_tests PRIVATE dsp)
+    add_test(NAME engine_tests COMMAND nl3_engine_tests)
+
+    if(OPENAMNL3_SNAPSHOT AND TARGET OpenAMNL3Shot)
+        add_test(NAME host_ui_suite_checks COMMAND OpenAMNL3Shot --verify-only)
+    endif()
 endif()

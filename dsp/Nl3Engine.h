@@ -11,6 +11,26 @@
 namespace nl3
 {
 
+struct ArpMidiOutEvent
+{
+    int sampleOffset = 0;
+    uint8_t note = 60;
+    uint8_t velocity = 0; // 0 = noteOff, >0 = noteOn
+};
+
+struct ExtendedVoiceConfig
+{
+    int polyphonyOverride = 0;          // 0 = patch default, 1..24 = explicit cap
+    int voiceStealMode = 0;             // 0 = Oldest, 1 = Quietest, 2 = Lowest, 3 = Highest
+    int notePriorityOverride = -1;      // -1 = patch default, 0 = Last, 1 = Low, 2 = High
+    double extraMasterTuneSemi = 0.0;   // A4 / fine tuning offset in semitones
+    std::array<double, 128> noteOffsetSemi{}; // Scala / MTS-ESP per-note semitone offsets
+    double vintageDrift = 0.0;          // 0..1 -> up to 6 cents subtle organic analog drift
+    double voiceSpread = 0.0;           // 0..1 stereo spread across polyphonic voices
+    int qualityOverride = -1;           // -1 = patch default, 0 = 1x Low-Latency, 1 = 2x HQ
+    int pitchBendRangeOverride = 0;     // 0 = patch default, 1..48 semitones
+};
+
 struct EngineTelemetry
 {
     int activeLogicalNotes = 0;
@@ -62,6 +82,17 @@ public:
 
     void noteOn(int midiNote, int velocity) noexcept;
     void noteOff(int midiNote) noexcept;
+    void noteOnChannel(int midiNote, int velocity, int midiChannel1To16) noexcept;
+    void noteOffChannel(int midiNote, int midiChannel1To16) noexcept;
+    void setPolyAftertouch(int midiNote, double val01) noexcept;
+    void setMpeChannelBend(int midiChannel1To16, double bendSemi) noexcept;
+    void setMpeChannelSlide(int midiChannel1To16, double slide01) noexcept;
+    void setMpeChannelPressure(int midiChannel1To16, double pressure01) noexcept;
+    void setExtendedConfig(const ExtendedVoiceConfig &cfg) noexcept { extCfg_ = cfg; }
+    const ExtendedVoiceConfig &extendedConfig() const noexcept { return extCfg_; }
+
+    int drainArpMidiOut(ArpMidiOutEvent *dest, int maxEvents) noexcept;
+
     void releaseAllNotes(bool clearSustain = true) noexcept;
     void resetControllers() noexcept;
     void panic() noexcept;
@@ -204,6 +235,11 @@ private:
     double lastKbdMorph_ = 0.5;
     float peakL_ = 0.0f;
     float peakR_ = 0.0f;
+
+    ExtendedVoiceConfig extCfg_{};
+    int currentNoteChannel_ = 0;
+    std::array<ArpMidiOutEvent, 64> arpOutBuf_{};
+    int arpOutCount_ = 0;
 };
 
 } // namespace nl3

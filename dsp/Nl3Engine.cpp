@@ -143,6 +143,8 @@ void Nl3Engine::reset() noexcept
     internalPpq_ = 0.0;
     peakL_ = 0.0f;
     peakR_ = 0.0f;
+    arpOutCount_ = 0;
+    currentNoteChannel_ = 0;
 }
 
 void Nl3Engine::loadProgram(const Program &prog, bool preserveGlobals) noexcept
@@ -529,6 +531,80 @@ void Nl3Engine::noteOff(int midiNote) noexcept
     }
 }
 
+void Nl3Engine::noteOnChannel(int midiNote, int velocity, int midiChannel1To16) noexcept
+{
+    currentNoteChannel_ = std::clamp(midiChannel1To16, 0, 16);
+    noteOn(midiNote, velocity);
+    currentNoteChannel_ = 0;
+}
+
+void Nl3Engine::noteOffChannel(int midiNote, int midiChannel1To16) noexcept
+{
+    if (midiChannel1To16 <= 0) {
+        noteOff(midiNote);
+        return;
+    }
+    // Release matching MPE channel voices directly if distinct from channel 0
+    bool matchedChannel = false;
+    const bool honorSustain = (sustainDown_ && prog_.core[P_ACT_SPEDAL] != 0);
+    for (auto &v : pool_) {
+        if (v.isActive() && v.mpeChannel() == midiChannel1To16 && v.baseKey() == midiNote) {
+            v.releaseNote(honorSustain);
+            matchedChannel = true;
+        }
+    }
+    if (!matchedChannel)
+        noteOff(midiNote);
+}
+
+void Nl3Engine::setPolyAftertouch(int midiNote, double val01) noexcept
+{
+    const double v = std::clamp(val01, 0.0, 1.0);
+    for (auto &voice : pool_) {
+        if (voice.isActive() && voice.baseKey() == midiNote)
+            voice.setPolyAftertouch(v);
+    }
+}
+
+void Nl3Engine::setMpeChannelBend(int midiChannel1To16, double bendSemi) noexcept
+{
+    if (midiChannel1To16 <= 0)
+        return;
+    for (auto &voice : pool_) {
+        if (voice.isActive() && voice.mpeChannel() == midiChannel1To16)
+            voice.setMpePitchBendSemi(bendSemi);
+    }
+}
+
+void Nl3Engine::setMpeChannelSlide(int midiChannel1To16, double slide01) noexcept
+{
+    if (midiChannel1To16 <= 0)
+        return;
+    for (auto &voice : pool_) {
+        if (voice.isActive() && voice.mpeChannel() == midiChannel1To16)
+            voice.setMpeSlide(slide01);
+    }
+}
+
+void Nl3Engine::setMpeChannelPressure(int midiChannel1To16, double pressure01) noexcept
+{
+    if (midiChannel1To16 <= 0)
+        return;
+    for (auto &voice : pool_) {
+        if (voice.isActive() && voice.mpeChannel() == midiChannel1To16)
+            voice.setMpePressure(pressure01);
+    }
+}
+
+int Nl3Engine::drainArpMidiOut(ArpMidiOutEvent *dest, int maxEvents) noexcept
+{
+    const int n = std::min(arpOutCount_, std::max(0, maxEvents));
+    for (int i = 0; i < n; ++i)
+        dest[i] = arpOutBuf_[static_cast<size_t>(i)];
+    arpOutCount_ = 0;
+    return n;
+}
+
 void Nl3Engine::triggerNoteInternal(int midiNote, int velocity, bool fromArp) noexcept
 {
     if (fromArp) {
@@ -555,7 +631,9 @@ int Nl3Engine::pickWinningMonoKey(int &outVel) const noexcept
 {
     if (monoKeyCount_ <= 0)
         return -1;
-    const int prio = prog_.core[P_MONO_ALLOC]; // Hardware verified: 0=Last, 1=Lo, 2=Hi
+    const int prio = (extCfg_.notePriorityOverride >= 0)
+        ? extCfg_.notePriorityOverride
+        : prog_.core[P_MONO_ALLOC]; // Hardware verified: 0=Last, 1=Lo, 2=Hi
     if (prio == 1) {
         int best = 0;
         for (int i = 1; i < monoKeyCount_; ++i) {
@@ -828,16 +906,24 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
                 detuneCents += tables::stackDetuneCents(k, kForNote, nl2Detune);
                 pan = tables::stackPanPosition(k, kForNote, nl2Spread);
             }
+            if (extCfg_.voiceSpread > 0.001) {
+                const double spreadDir = ((logicalIdx & 1) == 0 ? -1.0 : 1.0)
+                                       * (0.35 + 0.65 * static_cast<double>((logicalIdx / 2) % 4) / 3.0);
+                pan = std::clamp(pan + spreadDir * extCfg_.voiceSpread, -1.0, 1.0);
+            }
 
             const double voiceGain = rawWeights[static_cast<size_t>(vSerial)] * invWeightNorm;
             const double voiceStartPitch = glideActive
                 ? (startPitch + static_cast<double>(offsets[static_cast<size_t>(c)]))
                 : static_cast<double>(sounding);
 
-            pool_[static_cast<size_t>(poolIdx)].startNote(
+            auto &voice = pool_[static_cast<size_t>(poolIdx)];
+            voice.startNote(
                 logicalIdx, baseKey, sounding, velocity, voiceStartPitch,
                 detuneCents, pan, voiceGain, ++voiceSeedCounter_, randomizePhase,
                 legato, legatoDonor, prog_, ln.age);
+            voice.setMpeChannel(currentNoteChannel_);
+            voice.setNoteTuningOffsetSemi(extCfg_.noteOffsetSemi[static_cast<size_t>(sounding)]);
 
             auto &slot = ln.slots[static_cast<size_t>(ln.voiceCount++)];
             slot.voiceIdx = poolIdx;
@@ -1022,6 +1108,8 @@ void Nl3Engine::releaseKbHeldNotes() noexcept
 
 int Nl3Engine::polyphonyLimit() const noexcept
 {
+    if (extCfg_.polyphonyOverride > 0)
+        return std::clamp(extCfg_.polyphonyOverride, 1, MAX_LOGICAL_NOTES);
     const int p = prog_.core[P_POLYPHONY];
     if (p == 0)
         return 8;
@@ -1037,19 +1125,40 @@ int Nl3Engine::allocateLogicalSlot() noexcept
         if (!logical_[static_cast<size_t>(i)].active)
             return i;
     }
-    // Prefer stealing oldest released logical note, otherwise oldest active logical note
+
+    auto logicalAmp = [this](int li) noexcept -> double {
+        const auto &ln = logical_[static_cast<size_t>(li)];
+        double peak = 0.0;
+        for (int k = 0; k < ln.voiceCount; ++k) {
+            const int vi = ln.slots[static_cast<size_t>(k)].voiceIdx;
+            if (voiceOwnedBy(vi, li, ln.age))
+                peak = std::max(peak, pool_[static_cast<size_t>(vi)].ampLevel());
+        }
+        return peak;
+    };
+
+    const int mode = extCfg_.voiceStealMode; // 0=Oldest, 1=Quietest, 2=Lowest, 3=Highest
     int bestReleased = -1;
-    uint64_t bestRelAge = UINT64_MAX;
+    double bestRelMetric = 1e18;
     int bestAny = 0;
-    uint64_t bestAnyAge = UINT64_MAX;
+    double bestAnyMetric = 1e18;
+
     for (int i = 0; i < limit; ++i) {
         const auto &ln = logical_[static_cast<size_t>(i)];
-        if (!ln.gateHeld && !ln.holdLatched && ln.age < bestRelAge) {
-            bestRelAge = ln.age;
+        double metric = static_cast<double>(ln.age);
+        if (mode == 1)
+            metric = logicalAmp(i);
+        else if (mode == 2)
+            metric = static_cast<double>(ln.key);
+        else if (mode == 3)
+            metric = -static_cast<double>(ln.key);
+
+        if (!ln.gateHeld && !ln.holdLatched && metric < bestRelMetric) {
+            bestRelMetric = metric;
             bestReleased = i;
         }
-        if (ln.age < bestAnyAge) {
-            bestAnyAge = ln.age;
+        if (metric < bestAnyMetric) {
+            bestAnyMetric = metric;
             bestAny = i;
         }
     }
@@ -1108,14 +1217,17 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
 
     double pitchBendSemi = 0.0;
     if (prog_.core[P_ACT_PSTICK] != 0) {
-        const double range = (pitchBend_ >= 0.0)
-            ? static_cast<double>(prog_.core[P_BEND_UP])
-            : static_cast<double>(prog_.core[P_BEND_DOWN]);
+        const double range = (extCfg_.pitchBendRangeOverride > 0)
+            ? static_cast<double>(extCfg_.pitchBendRangeOverride)
+            : ((pitchBend_ >= 0.0)
+                   ? static_cast<double>(prog_.core[P_BEND_UP])
+                   : static_cast<double>(prog_.core[P_BEND_DOWN]));
         pitchBendSemi = pitchBend_ * range;
     }
 
     const double masterTuneSemi = static_cast<double>(prog_.core[P_MASTER_TUNE_SEMI])
-                                + static_cast<double>(prog_.core[P_MASTER_TUNE_CENT]) * 0.01;
+                                + static_cast<double>(prog_.core[P_MASTER_TUNE_CENT]) * 0.01
+                                + extCfg_.extraMasterTuneSemi;
     const double masterVol = std::clamp(prog_.core[P_MASTER_VOL], 0, 127) / 100.0;
     const double slotGain = masterVol * ccVolume_;
     const double ccPanAng = (std::clamp(ccPan_, -1.0, 1.0) + 1.0) * (tables::PI * 0.25);
@@ -1124,7 +1236,7 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
 
     const bool nl3UnisonOn = (prog_.core[P_NL3_UNISON] != 0);
     const int nl3Detune = prog_.core[P_NL3_UNISON_DETUNE];
-    const bool hq2x = (prog_.core[P_QUALITY] != 0);
+    const bool hq2x = (extCfg_.qualityOverride >= 0) ? (extCfg_.qualityOverride != 0) : (prog_.core[P_QUALITY] != 0);
     const bool arpRunning = (prog_.core[P_ARP_RUN] != 0);
 
     // Pre-compute Mono LFO morphed rates using latest played note (Manual pp. 46-47)
@@ -1166,6 +1278,7 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
     ctx.f2Target = ctx.morphTarget[MS_OSC2_FINE];
     ctx.isDistLp = (fm == 0 && ft1 == 5);
     ctx.glideSemiPerSample = (12.0 / std::max(0.0005, tables::glideSecondsPerOctave(prog_.core[P_GLIDE_RATE]))) * invSr_;
+    ctx.vintageDriftCents = std::clamp(extCfg_.vintageDrift, 0.0, 1.0) * 6.0;
 
     const bool lfo1MonoOn = (prog_.core[P_LFO1_MONO] != 0);
     const bool lfo2MonoOn = (prog_.core[P_LFO2_MONO] != 0);
@@ -1215,10 +1328,16 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
                 const ArpStepEvent ev = arp_.stepSample(prog_, effBpm, curPpq, !useInternalClk);
                 if (ev.noteOn || ev.noteOff) {
                     if (chunk == 0) {
-                        if (ev.noteOff && ev.offNote >= 0)
+                        if (ev.noteOff && ev.offNote >= 0) {
                             releaseNoteInternal(ev.offNote, true);
-                        if (ev.noteOn && ev.onNote >= 0)
+                            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
+                                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset, static_cast<uint8_t>(ev.offNote), 0};
+                        }
+                        if (ev.noteOn && ev.onNote >= 0) {
                             triggerNoteInternal(ev.onNote, ev.velocity, true);
+                            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
+                                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset, static_cast<uint8_t>(ev.onNote), static_cast<uint8_t>(std::clamp(ev.velocity, 1, 127))};
+                        }
                         ++chunk;
                         continue;
                     }
@@ -1281,10 +1400,16 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
             blockPeakR = std::max(blockPeakR, std::abs(fR));
         }
 
-        if (pendingEv.noteOff && pendingEv.offNote >= 0)
+        if (pendingEv.noteOff && pendingEv.offNote >= 0) {
             releaseNoteInternal(pendingEv.offNote, true);
-        if (pendingEv.noteOn && pendingEv.onNote >= 0)
+            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
+                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset + chunk, static_cast<uint8_t>(pendingEv.offNote), 0};
+        }
+        if (pendingEv.noteOn && pendingEv.onNote >= 0) {
             triggerNoteInternal(pendingEv.onNote, pendingEv.velocity, true);
+            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
+                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset + chunk, static_cast<uint8_t>(pendingEv.onNote), static_cast<uint8_t>(std::clamp(pendingEv.velocity, 1, 127))};
+        }
 
         offset += chunk;
     }

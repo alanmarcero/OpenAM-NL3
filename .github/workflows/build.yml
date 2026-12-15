@@ -137,6 +137,7 @@ jobs:
           $o = "OpenAM-NL3-Windows"
           New-Item -ItemType Directory -Force $o | Out-Null
           Copy-Item -Recurse "$a/VST3/OpenAM-NL3.vst3" $o/
+          if (Test-Path "$a/CLAP/OpenAM-NL3.clap") { Copy-Item -Recurse "$a/CLAP/OpenAM-NL3.clap" $o/ }
           Copy-Item "$a/Standalone/OpenAM-NL3.exe" $o/
           Copy-Item README.md, LICENSE, fonts/OFL-*.txt $o/
           Compress-Archive -Path $o -DestinationPath OpenAM-NL3-Windows.zip
@@ -158,7 +159,8 @@ jobs:
           o=OpenAM-NL3-macOS
           mkdir -p "$o"
           cp -R "$a/VST3/OpenAM-NL3.vst3" "$a/AU/OpenAM-NL3.component" "$a/Standalone/OpenAM-NL3.app" "$o/"
-          for b in "$o"/*.vst3 "$o"/*.component "$o"/*.app; do codesign --force --deep -s - "$b"; done
+          if [ -d "$a/CLAP/OpenAM-NL3.clap" ]; then cp -R "$a/CLAP/OpenAM-NL3.clap" "$o/"; fi
+          for b in "$o"/*.vst3 "$o"/*.component "$o"/*.clap "$o"/*.app; do [ -e "$b" ] && codesign --force --deep -s - "$b"; done
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           lipo -info "$o/OpenAM-NL3.vst3/Contents/MacOS/OpenAM-NL3"
           ditto -c -k --sequesterRsrc --keepParent "$o" "$o.zip"
@@ -184,6 +186,7 @@ jobs:
           o=OpenAM-NL3-Linux
           mkdir -p "$o"
           cp -R "$a/VST3/OpenAM-NL3.vst3" "$a/LV2/OpenAM-NL3.lv2" "$a/Standalone/OpenAM-NL3" "$o/"
+          if [ -e "$a/CLAP/OpenAM-NL3.clap" ]; then cp -R "$a/CLAP/OpenAM-NL3.clap" "$o/"; fi
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           tar -czf "$o.tar.gz" "$o"
 

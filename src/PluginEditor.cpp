@@ -113,28 +113,94 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
                  })
 {
     setLookAndFeel(&look_);
-    setWantsKeyboardFocus(true);
-    tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+    setTitle("OpenAM-NL3 Synthesizer");
+    setDescription("OpenAM-NL3 virtual analog and FM synthesizer with hardware front panel, patch browser, and extended settings");
+
+    const auto initExt = proc_.getExtendedSettings();
+    qwertyCaptureEnabled_ = initExt.qwertyCaptureEnabled;
+    scrollWheelEnabled_ = initExt.scrollWheelEnabled;
+    tooltipsEnabled_ = initExt.tooltipsEnabled;
+    hoverBarEnabled_ = initExt.hoverBarEnabled;
+    keyboardVisible_ = initExt.keyboardVisible;
+    uiTheme_ = initExt.theme;
+    setWantsKeyboardFocus(qwertyCaptureEnabled_);
+    if (tooltipsEnabled_)
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
 
     buildControlDefs();
     addChildComponent(editViews_);
 
+    suite::SuiteToolbar::Callbacks tbCb;
+    tbCb.onOpenBrowser = [this]() { openPatchBrowserOverlay(); };
+    tbCb.onPrevPatch = [this]() { proc_.stepProgram(-1); lcdTempTicks_ = 0; repaint(); };
+    tbCb.onNextPatch = [this]() { proc_.stepProgram(1); lcdTempTicks_ = 0; repaint(); };
+    tbCb.onUndo = [this]() { proc_.performUndo(); repaint(); };
+    tbCb.onRedo = [this]() { proc_.performRedo(); repaint(); };
+    tbCb.onSelectAb = [this](int slot) { proc_.selectAbSlot(slot); repaint(); };
+    tbCb.onCopyAb = [this]() { proc_.copyActiveAbSlot(); repaint(); };
+    tbCb.onPanic = [this]() { proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); repaint(); };
+    tbCb.onMasterVolumeChanged = [this](float db) {
+        auto s = proc_.getExtendedSettings();
+        s.rt.masterVolumeDb = db;
+        proc_.applyExtendedSettings(s);
+    };
+    tbCb.onLimiterModeChanged = [this](int mode) {
+        auto s = proc_.getExtendedSettings();
+        s.rt.limiterMode = mode;
+        proc_.applyExtendedSettings(s);
+    };
+    tbCb.onMasterLockToggled = [this](bool locked) {
+        auto s = proc_.getExtendedSettings();
+        s.rt.lockMasterSection = locked;
+        proc_.applyExtendedSettings(s);
+    };
+    tbCb.onTogglePostFx = [this]() {
+        auto s = proc_.getExtendedSettings();
+        s.rt.postFx.enabled = !s.rt.postFx.enabled;
+        proc_.applyExtendedSettings(s);
+        if (suiteToolbar_ != nullptr)
+            suiteToolbar_->setPostFxActive(s.rt.postFx.enabled);
+    };
+    tbCb.onZoomSelected = [this](float sc) { applyScalePreset(sc); };
+    tbCb.onToggleKeyboard = [this]() {
+        auto s = proc_.getExtendedSettings();
+        s.keyboardVisible = !s.keyboardVisible;
+        proc_.applyExtendedSettings(s);
+        applyUiPreferencesFromSettings(s);
+    };
+    tbCb.onOpenSettings = [this]() { openExtendedSettingsOverlay(); };
+    tbCb.onRenderWav = [this]() { return proc_.renderPreviewWav(); };
+    tbCb.onRenderMidi = [this]() { return proc_.renderArpMidiFile(); };
+
+    suiteToolbar_ = std::make_unique<suite::SuiteToolbar>(std::move(tbCb), true, true, true);
+    addAndMakeVisible(*suiteToolbar_);
+    addAndMakeVisible(hoverInfoBar_);
+    hoverInfoBar_.setVisible(hoverBarEnabled_);
+
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed);
+    suiteToolbar_->setTheme(th);
+    hoverInfoBar_.setTheme(th);
+    suiteToolbar_->setMasterState(initExt.rt.masterVolumeDb, initExt.rt.limiterMode, initExt.rt.lockMasterSection);
+    suiteToolbar_->setPostFxActive(initExt.rt.postFx.enabled);
+    suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
+    suiteToolbar_->setPatchDisplay(proc_.getCurrentProgramDisplayName(), proc_.isPatchDirty());
+
     uiPage_ = std::clamp(proc_.uiPage.load(std::memory_order_relaxed), 0, 1);
     editViews_.setVisible(uiPage_ == 1);
-
-    // Fixed Rack 3 aspect ratio 1840:768 (2.396:1), opening cleanly at 0.75x (1380x576)
-    constrainer_.setFixedAspectRatio(static_cast<double>(nl3ui::PANEL_W) / static_cast<double>(nl3ui::PANEL_H));
-    constrainer_.setMinimumWidth(static_cast<int>(std::round(nl3ui::PANEL_W * 0.40)));
-    constrainer_.setMaximumWidth(static_cast<int>(std::round(nl3ui::PANEL_W * 1.60)));
-    setConstrainer(&constrainer_);
-    setResizable(true, true);
 
     const float initialScale = proc_.windowScaleSet.load(std::memory_order_relaxed)
         ? proc_.windowScale.load(std::memory_order_relaxed)
         : static_cast<float>(winsize::last("OpenAM-NL3", 0.75));
-    const float savedScale = std::clamp(initialScale, 0.40f, 1.60f);
-    setSize(static_cast<int>(std::round(nl3ui::PANEL_W * savedScale)),
-            static_cast<int>(std::round(nl3ui::PANEL_H * savedScale)));
+    const float savedScale = std::clamp(initialScale, 0.40f, 2.00f);
+    const int initW = static_cast<int>(std::round(nl3ui::PANEL_W * savedScale));
+    const int initH = totalHeightForScale(savedScale);
+    constrainer_.setFixedAspectRatio(static_cast<double>(initW) / static_cast<double>(std::max(1, initH)));
+    constrainer_.setMinimumWidth(static_cast<int>(std::round(nl3ui::PANEL_W * 0.40)));
+    constrainer_.setMaximumWidth(static_cast<int>(std::round(nl3ui::PANEL_W * 2.00)));
+    setConstrainer(&constrainer_);
+    setResizable(true, true);
+
+    setSize(initW, initH);
     inCtor_ = false;
 
     startTimerHz(30);
@@ -262,6 +328,8 @@ void OpenAmNl3Editor::buildControlDefs()
 
 void OpenAmNl3Editor::resized()
 {
+    const int topH = topChromeHeight();
+    const int botH = bottomChromeHeight();
     const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
     if (!inCtor_ && !frozenSnapshot_) {
         proc_.windowScale.store(scale, std::memory_order_relaxed);
@@ -270,16 +338,24 @@ void OpenAmNl3Editor::resized()
         proc_.markSessionStateDirty();
     }
 
+    if (suiteToolbar_ != nullptr) {
+        suiteToolbar_->setBounds(0, 0, getWidth(), topH);
+        suiteToolbar_->setZoomPercent(static_cast<int>(std::round(scale * 100.0f)));
+    }
+    hoverInfoBar_.setBounds(0, getHeight() - botH, getWidth(), botH);
+    hoverInfoBar_.setVisible(hoverBarEnabled_);
+
     // Position 3-view EDIT panel over the exact bottom sound-engine zone, scaled with editor
     const int ex = static_cast<int>(std::round(24.0f * scale));
-    const int ey = static_cast<int>(std::round(282.0f * scale));
-    const int ew = static_cast<int>(std::round(1792.0f * scale));
-    const int eh = static_cast<int>(std::round(474.0f * scale));
-    editViews_.setBounds(ex, ey, ew, eh);
-    editViews_.setTransform(juce::AffineTransform::scale(scale));
-    // Give EditViewsPanel exact 1:1 internal coordinates (1792 x 474) scaled cleanly via transform
+    const int ey = topH + static_cast<int>(std::round(282.0f * scale));
     editViews_.setBounds(0, 0, 1792, 474);
     editViews_.setTransform(juce::AffineTransform::scale(scale).translated(static_cast<float>(ex), static_cast<float>(ey)));
+
+    const auto overlayBounds = juce::Rectangle<int>(0, topH, getWidth(), std::max(100, getHeight() - topH - botH)).reduced(18, 12);
+    if (patchBrowser_ != nullptr)
+        patchBrowser_->setBounds(overlayBounds);
+    if (settingsDialog_ != nullptr)
+        settingsDialog_->setBounds(overlayBounds);
 }
 
 void OpenAmNl3Editor::ensureStaticCache(float physScale)
@@ -540,21 +616,31 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
 
 void OpenAmNl3Editor::paint(juce::Graphics &g)
 {
-    const float panelScale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+    const int topH = topChromeHeight();
+    const int botH = bottomChromeHeight();
+    const juce::Rectangle<int> panelArea(0, topH, getWidth(), std::max(1, getHeight() - topH - botH));
+    const float panelScale = static_cast<float>(panelArea.getWidth()) / static_cast<float>(nl3ui::PANEL_W);
     const float physScale = static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor());
     ensureStaticCache(physScale);
 
-    // Draw cached static faceplate cleanly mapped to current window bounds
-    g.drawImage(bgCache_, getLocalBounds().toFloat());
+    // Clip to hardware panel area so top/bottom suite chrome never overlaps or distorts the Dec 15 panel
+    juce::Graphics::ScopedSaveState ss(g);
+    g.reduceClipRegion(panelArea);
+    g.addTransform(juce::AffineTransform::translation(0.0f, static_cast<float>(topH)));
+
+    const juce::Rectangle<float> fullPanelRect(0.0f, 0.0f,
+                                               static_cast<float>(nl3ui::PANEL_W) * panelScale,
+                                               static_cast<float>(nl3ui::PANEL_H) * panelScale);
+    g.drawImage(bgCache_, fullPanelRect);
 
     // Switch into logical 1840x990 coordinate space for all dynamic hardware renderers
-    juce::Graphics::ScopedSaveState ss(g);
     g.addTransform(juce::AffineTransform::scale(panelScale));
 
     paintDynamicTopBar(g);
     if (uiPage_ == 0)
         paintDynamicFrontBody(g);
-    paintDynamicPerformanceDeck(g);
+    if (keyboardVisible_)
+        paintDynamicPerformanceDeck(g);
 }
 
 void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g)
@@ -945,6 +1031,14 @@ void OpenAmNl3Editor::timerCallback()
     if (desiredTab != editViews_.activeTab())
         editViews_.setActiveTab(desiredTab);
 
+    if (suiteToolbar_ != nullptr) {
+        const auto tel = proc_.getTelemetry();
+        suiteToolbar_->setPatchDisplay(proc_.getCurrentProgramDisplayName(), proc_.isPatchDirty());
+        suiteToolbar_->setUndoState(proc_.canUndo(), proc_.canRedo());
+        suiteToolbar_->setAbState(proc_.abActiveSlot());
+        suiteToolbar_->updateTelemetry(tel.peakL, tel.peakR, tel.limiterGrDb, tel.clipped, tel.activeVoices, tel.cpuLoadPct);
+    }
+
     repaint();
     if (uiPage_ == 1)
         editViews_.refreshFromProcessor();
@@ -953,7 +1047,14 @@ void OpenAmNl3Editor::timerCallback()
 juce::Point<float> OpenAmNl3Editor::panelPxFromEvent(const juce::MouseEvent &e) const noexcept
 {
     const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
-    return {e.position.x / std::max(0.1f, scale), e.position.y / std::max(0.1f, scale)};
+    const float topY = static_cast<float>(topChromeHeight());
+    return {e.position.x / std::max(0.1f, scale), (e.position.y - topY) / std::max(0.1f, scale)};
+}
+
+juce::Point<float> OpenAmNl3Editor::panelPtToEditorPt(juce::Point<float> panelPx) const noexcept
+{
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+    return {panelPx.x * scale, static_cast<float>(topChromeHeight()) + panelPx.y * scale};
 }
 
 juce::Point<float> OpenAmNl3Editor::panelPosFromEvent(const juce::MouseEvent &e) const noexcept
@@ -1079,6 +1180,16 @@ void OpenAmNl3Editor::mouseMove(const juce::MouseEvent &e)
             if (hm) tip = "Stone Modulation Wheel — drag or scroll to sweep Morph Wheel & Vibrato (double-click resets to 0)";
         }
         setTooltip(tip);
+        if (he >= 0)
+            updateHoverInfoForParam(resolveEncoderParam(he), tip);
+        else if (hk >= 0)
+            updateHoverInfoForParam(resolveTopKnobParam(hk), tip);
+        else if (hb >= 0 && buttons_[static_cast<size_t>(hb)].primaryParamId >= 0)
+            updateHoverInfoForParam(buttons_[static_cast<size_t>(hb)].primaryParamId, tip);
+        else if (tip.isNotEmpty())
+            hoverInfoBar_.setInfo({}, {}, -1, false, false, tip);
+        else
+            hoverInfoBar_.clearInfo();
         repaint();
     }
 }
@@ -1092,6 +1203,7 @@ void OpenAmNl3Editor::mouseExit(const juce::MouseEvent &)
     hoveredDial_ = false;
     hoveredPitch_ = false;
     hoveredMod_ = false;
+    hoverInfoBar_.clearInfo();
     repaint();
 }
 
@@ -1375,6 +1487,7 @@ void OpenAmNl3Editor::mouseUp(const juce::MouseEvent &)
     if (gestureOpen_ && dragParamId_ >= 0) {
         if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_)))
             param->endChangeGesture();
+        proc_.recordUndoSnapshot(proc_.paramIdAt(dragParamId_));
     }
     gestureOpen_ = false;
     dragKind_ = DragKind::None;
@@ -1421,6 +1534,8 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
 
 void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
 {
+    if (!scrollWheelEnabled_)
+        return;
     const auto pxPt = panelPxFromEvent(e);
     if (modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt)) {
         const float step = (e.mods.isShiftDown() || e.mods.isCommandDown()) ? 0.01f : 0.05f;
@@ -1471,11 +1586,29 @@ void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mous
 bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
 {
     if (key.isKeyCode(juce::KeyPress::escapeKey)) {
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+            patchBrowser_->setVisible(false);
+            return true;
+        }
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+            settingsDialog_->setVisible(false);
+            return true;
+        }
         releaseAllPerformanceInputs();
         proc_.sendPanic();
         repaint();
         return true;
     }
+    if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z') {
+        if (key.getModifiers().isShiftDown())
+            proc_.performRedo();
+        else
+            proc_.performUndo();
+        repaint();
+        return true;
+    }
+    if (!qwertyCaptureEnabled_)
+        return false;
     if (key.isKeyCode(juce::KeyPress::leftKey)) { proc_.stepProgram(-1); repaint(); return true; }
     if (key.isKeyCode(juce::KeyPress::rightKey)) { proc_.stepProgram(1); repaint(); return true; }
     return false;
@@ -1483,6 +1616,8 @@ bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
 
 bool OpenAmNl3Editor::keyStateChanged(bool)
 {
+    if (!qwertyCaptureEnabled_)
+        return false;
     if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyModifierKeyDown()
         && !juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()) {
         return false;
@@ -1976,6 +2111,8 @@ void OpenAmNl3Editor::setLcdOverride(const juce::String &l1, const juce::String 
     lcdTempL1_ = l1.substring(0, 16);
     lcdTempL2_ = l2.substring(0, 16);
     lcdTempTicks_ = 9999;
+    if (suiteToolbar_ != nullptr)
+        suiteToolbar_->setPatchDisplay(proc_.getCurrentProgramDisplayName(), proc_.isPatchDirty());
     repaint();
 }
 
@@ -2017,4 +2154,290 @@ std::vector<int> OpenAmNl3Editor::collectFrontReachableParamIds() const
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     return ids;
+}
+
+bool OpenAmNl3Editor::isInterestedInFileDrag(const juce::StringArray &files)
+{
+    for (const auto &f : files) {
+        const juce::File file(f);
+        if (file.hasFileExtension("syx") || file.hasFileExtension("mid") || file.hasFileExtension("fxp")
+            || file.hasFileExtension("zip") || file.hasFileExtension("oamnl3")
+            || file.hasFileExtension("scl") || file.hasFileExtension("kbm") || file.hasFileExtension("tun")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void OpenAmNl3Editor::filesDropped(const juce::StringArray &files, int, int)
+{
+    for (const auto &f : files) {
+        const juce::File file(f);
+        if (file.hasFileExtension("scl")) {
+            if (proc_.loadScalaFile(file))
+                showTransientLcd("Scala Loaded", file.getFileNameWithoutExtension());
+            continue;
+        }
+        if (file.hasFileExtension("kbm")) {
+            if (proc_.loadKbmFile(file))
+                showTransientLcd("KBM Loaded", file.getFileNameWithoutExtension());
+            continue;
+        }
+        if (file.hasFileExtension("tun")) {
+            if (proc_.loadTunFile(file))
+                showTransientLcd("TUN Loaded", file.getFileNameWithoutExtension());
+            continue;
+        }
+        juce::String summary;
+        if (proc_.importAnyPatchFile(file, summary)) {
+            showTransientLcd("Imported", file.getFileNameWithoutExtension());
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        }
+    }
+    repaint();
+}
+
+int OpenAmNl3Editor::totalHeightForScale(float scale) const noexcept
+{
+    const float logicalPanelH = keyboardVisible_ ? static_cast<float>(nl3ui::PANEL_H) : 770.0f;
+    return topChromeHeight() + bottomChromeHeight() + static_cast<int>(std::round(logicalPanelH * scale));
+}
+
+void OpenAmNl3Editor::applyScalePreset(float scaleOrFit)
+{
+    float sc = scaleOrFit;
+    if (sc <= 0.0f) {
+        const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
+        const float maxW = static_cast<float>(area.getWidth() - 60) / static_cast<float>(nl3ui::PANEL_W);
+        const float maxH = static_cast<float>(area.getHeight() - 120) / static_cast<float>(nl3ui::PANEL_H);
+        sc = std::clamp(std::min(maxW, maxH), 0.50f, 1.50f);
+    } else {
+        sc = std::clamp(sc, 0.40f, 2.00f);
+    }
+    const int w = static_cast<int>(std::round(nl3ui::PANEL_W * sc));
+    const int h = totalHeightForScale(sc);
+    constrainer_.setFixedAspectRatio(static_cast<double>(w) / static_cast<double>(std::max(1, h)));
+    setSize(w, h);
+}
+
+void OpenAmNl3Editor::applyUiPreferencesFromSettings(const suite::ExtendedSettings &s)
+{
+    const bool kbChanged = (keyboardVisible_ != s.keyboardVisible);
+    const bool hoverChanged = (hoverBarEnabled_ != s.hoverBarEnabled);
+    qwertyCaptureEnabled_ = s.qwertyCaptureEnabled;
+    scrollWheelEnabled_ = s.scrollWheelEnabled;
+    tooltipsEnabled_ = s.tooltipsEnabled;
+    hoverBarEnabled_ = s.hoverBarEnabled;
+    keyboardVisible_ = s.keyboardVisible;
+    uiTheme_ = s.theme;
+
+    setWantsKeyboardFocus(qwertyCaptureEnabled_);
+    if (tooltipsEnabled_ && tooltipWindow_ == nullptr)
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+    if (!tooltipsEnabled_)
+        tooltipWindow_.reset();
+
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed);
+    if (suiteToolbar_ != nullptr) {
+        suiteToolbar_->setTheme(th);
+        suiteToolbar_->setMasterState(s.rt.masterVolumeDb, s.rt.limiterMode, s.rt.lockMasterSection);
+        suiteToolbar_->setPostFxActive(s.rt.postFx.enabled);
+        suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
+    }
+    hoverInfoBar_.setTheme(th);
+    hoverInfoBar_.setVisible(hoverBarEnabled_);
+    if (patchBrowser_ != nullptr)
+        patchBrowser_->setTheme(th);
+    if (settingsDialog_ != nullptr)
+        settingsDialog_->setTheme(th);
+
+    if (kbChanged || hoverChanged) {
+        const float curScale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+        applyScalePreset(curScale);
+    }
+    repaint();
+}
+
+void OpenAmNl3Editor::updateHoverInfoForParam(int pid, const juce::String &fallbackDesc)
+{
+    if (pid < 0 || pid >= nl3::N_TOTAL_PARAMS) {
+        hoverInfoBar_.clearInfo();
+        return;
+    }
+    const auto idStr = proc_.paramIdAt(pid);
+    const auto snap = proc_.getCurrentProgramSnapshot();
+    const int val = proc_.getEffectiveParamValue(pid);
+    hoverInfoBar_.setInfo(
+        nl3::paramDisplayName(pid),
+        nl3::formatParamValue(pid, val, &snap),
+        proc_.midiCc.assignment(idStr),
+        proc_.midiCc.isLocked(idStr),
+        proc_.midiCc.isLearning(idStr),
+        fallbackDesc.isNotEmpty() ? fallbackDesc : nl3ui::tooltipForParam(pid));
+}
+
+void OpenAmNl3Editor::openPatchBrowserOverlay()
+{
+    if (settingsDialog_ != nullptr)
+        settingsDialog_->setVisible(false);
+
+    if (patchBrowser_ == nullptr) {
+        proc_.syncPatchBankManager();
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord &rec) {
+            proc_.selectBankAndSlot(rec.bankIndex, rec.slotIndex);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->setCurrentPatchUri(rec.uri, false);
+            repaint();
+        };
+        cb.onAutoAudition = [this]() {
+            proc_.triggerAuditionNote(true, 60);
+            juce::Timer::callAfterDelay(280, [safe = juce::Component::SafePointer<OpenAmNl3Editor>(this)]() {
+                if (safe != nullptr)
+                    safe->proc_.triggerAuditionNote(false, 60);
+            });
+        };
+        cb.onSavePatch = [this](const juce::String &name, const juce::String &) {
+            juce::String msg;
+            proc_.writeCurrentProgram(name.isEmpty() ? proc_.getCurrentProgramDisplayName() : name,
+                                      proc_.getCurrentCategory(), false, msg);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onSavePatchAs = [this](const juce::String &name, const juce::String &) {
+            juce::String msg;
+            const auto target = name.isEmpty() ? (proc_.getCurrentProgramDisplayName() + " Copy") : name;
+            proc_.writeCurrentProgram(target, proc_.getCurrentCategory(), false, msg);
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        };
+        cb.onRevertPatch = [this]() { proc_.revertCurrentPatch(); repaint(); };
+        cb.onInitPatch = [this]() { proc_.loadSoundInit(); repaint(); };
+        cb.onMutatePatch = [this](float amt) { proc_.mutateCurrentPatch(amt); repaint(); };
+        cb.onCopyPatch = [this]() { proc_.copyPatchToClipboard(); };
+        cb.onPastePatch = [this]() { proc_.pastePatchFromClipboard(); repaint(); };
+        cb.onCreateUserBank = [this](const juce::String &name) { proc_.createUserBankFolder(name); };
+        cb.onImportFiles = [this]() {
+            suiteFileChooser_ = std::make_unique<juce::FileChooser>("Import Patch / Bank (.syx, .mid, .fxp, .zip)",
+                proc_.programFolder(), "*.syx;*.mid;*.fxp;*.zip;*.oamnl3");
+            suiteFileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser &fc) {
+                    const auto f = fc.getResult();
+                    juce::String sum;
+                    if (f.existsAsFile() && proc_.importAnyPatchFile(f, sum)) {
+                        showTransientLcd("Imported", f.getFileNameWithoutExtension());
+                        if (patchBrowser_ != nullptr)
+                            patchBrowser_->reload();
+                    }
+                });
+        };
+        cb.onExportSyx = [this]() {
+            suiteFileChooser_ = std::make_unique<juce::FileChooser>("Export Program SysEx (.syx)",
+                proc_.sysexExportFolder().getChildFile(proc_.getCurrentProgramDisplayName() + ".syx"), "*.syx");
+            suiteFileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser &fc) {
+                    const auto f = fc.getResult();
+                    juce::String warn;
+                    if (f != juce::File())
+                        proc_.exportCurrentProgramSyx(f, warn);
+                });
+        };
+        cb.onExportZip = [this]() {
+            suiteFileChooser_ = std::make_unique<juce::FileChooser>("Export Portable Pack (.zip)",
+                proc_.programFolder().getChildFile(proc_.getCurrentProgramDisplayName() + ".zip"), "*.zip");
+            suiteFileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser &fc) {
+                    const auto f = fc.getResult();
+                    if (f != juce::File())
+                        proc_.exportCurrentBankZip(f);
+                });
+        };
+
+        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(proc_.patchBankManager(), std::move(cb));
+        patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed));
+        addChildComponent(*patchBrowser_);
+    }
+
+    const bool nextVis = !patchBrowser_->isVisible();
+    if (nextVis) {
+        proc_.syncPatchBankManager();
+        patchBrowser_->reload();
+        patchBrowser_->setCurrentPatchUri(proc_.currentPatchUri(), proc_.isPatchDirty());
+    }
+    patchBrowser_->setVisible(nextVis);
+    resized();
+    if (nextVis)
+        patchBrowser_->toFront(true);
+}
+
+void OpenAmNl3Editor::openExtendedSettingsOverlay()
+{
+    if (patchBrowser_ != nullptr)
+        patchBrowser_->setVisible(false);
+
+    if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+        settingsDialog_->setVisible(false);
+        return;
+    }
+
+    suite::ExtendedSettingsDialog::Callbacks cb;
+    cb.onSettingsChanged = [this](const suite::ExtendedSettings &s) {
+        proc_.applyExtendedSettings(s);
+        applyUiPreferencesFromSettings(s);
+    };
+    cb.onSaveDefaults = [this]() {
+        proc_.saveDefaultPreferences();
+        showTransientLcd("Preferences", "Saved Defaults");
+    };
+    cb.onLoadScala = [this](const juce::File &f) {
+        if (proc_.loadScalaFile(f))
+            showTransientLcd("Scala Loaded", f.getFileNameWithoutExtension());
+    };
+    cb.onLoadKbm = [this](const juce::File &f) {
+        if (proc_.loadKbmFile(f))
+            showTransientLcd("KBM Loaded", f.getFileNameWithoutExtension());
+    };
+    cb.onLoadTun = [this](const juce::File &f) {
+        if (proc_.loadTunFile(f))
+            showTransientLcd("TUN Loaded", f.getFileNameWithoutExtension());
+    };
+    cb.onResetTuning = [this]() {
+        proc_.resetMicrotuning();
+        showTransientLcd("Tuning", "Reset to 12-TET");
+    };
+    cb.onSaveCcProfile = [this](const juce::File &f) { proc_.midiCc.saveProfile(f); };
+    cb.onLoadCcProfile = [this](const juce::File &f) { proc_.midiCc.loadProfile(f); };
+
+    suite::HardwareRomInfo hwInfo;
+    hwInfo.isHardwareEmulator = false;
+
+    settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
+        proc_.getExtendedSettings(), &proc_.midiCc, &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL3");
+    settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed));
+    addAndMakeVisible(*settingsDialog_);
+    resized();
+    settingsDialog_->toFront(true);
+}
+
+void OpenAmNl3Editor::setBrowserOverlayVisible(bool visible)
+{
+    if (visible) {
+        if (patchBrowser_ == nullptr || !patchBrowser_->isVisible())
+            openPatchBrowserOverlay();
+        return;
+    }
+    if (patchBrowser_ != nullptr)
+        patchBrowser_->setVisible(false);
+}
+
+void OpenAmNl3Editor::setSettingsOverlayVisible(bool visible)
+{
+    if (visible) {
+        if (settingsDialog_ == nullptr || !settingsDialog_->isVisible())
+            openExtendedSettingsOverlay();
+        return;
+    }
+    if (settingsDialog_ != nullptr)
+        settingsDialog_->setVisible(false);
 }
