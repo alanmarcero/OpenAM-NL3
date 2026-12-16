@@ -106,6 +106,30 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     check(proc2->midiCc.assignment(proc2->paramIdAt(nl3::P_OSCMOD_AMT)) == 21, "State round-trip MidiCcMapping failed");
     check(proc2->midiCc.isLocked(proc2->paramIdAt(nl3::P_NL2_STACK)), "State round-trip Lock Param failed");
 
+    // 4a. lockMasterSection preserves master volume & limiter across setStateInformation()
+    {
+        auto extLocked = proc2->getExtendedSettings();
+        extLocked.rt.lockMasterSection = true;
+        extLocked.rt.masterVolumeDb = -6.0f;
+        extLocked.rt.limiterMode = 2;
+        proc2->applyExtendedSettings(extLocked, false);
+        proc2->setParamFromUi(nl3::P_MASTER_VOL, 42);
+        proc2->setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+        const auto after = proc2->getExtendedSettings();
+        check(after.rt.lockMasterSection
+                  && std::abs(after.rt.masterVolumeDb - (-6.0f)) < 0.01f
+                  && after.rt.limiterMode == 2
+                  && proc2->getEffectiveParamValue(nl3::P_MASTER_VOL) == 42,
+              "lockMasterSection must preserve master volume & limiter across setStateInformation()");
+
+        const juce::File w1 = proc2->renderPreviewWav();
+        const juce::int64 sz1 = w1.getSize();
+        const juce::File w2 = proc2->renderPreviewWav();
+        check(w1.existsAsFile() && w2 == w1 && sz1 > 44 && w2.getSize() == sz1,
+              "renderPreviewWav must overwrite cleanly without duplicating bytes");
+        w2.deleteFile();
+    }
+
     // 4b. Last-session restart persistence (simulated DAW reset / Standalone restart in isolated temp file)
     {
         const juce::File sessionFile = tmpRoot.getChildFile("last-state-test.bin");
