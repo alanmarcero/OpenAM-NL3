@@ -2,6 +2,14 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- Shared OpenAM commercial suite (SuiteToolbar, PatchBrowser, ExtendedSettings, Undo/Redo, A/B Compare, HoverInfoBar, SafetyLimiter, LastSessionState), RT-safe audio queues, CLAP plugin format, and low-latency standalone app.
+
+### Fixed
+- Preserve `lockMasterSection` and master output settings across state restore, delete existing temp WAV before overwrite, and fix Linux standalone config directory path.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
