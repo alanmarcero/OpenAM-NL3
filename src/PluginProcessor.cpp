@@ -1329,9 +1329,20 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
             xml->removeChildElement(cmpWrap, true);
         }
 
+        const auto prevExt = getExtendedSettings();
+        const bool prevLock = prevExt.rt.lockMasterSection;
+        auto *masterVolParam = apvts.getParameter(paramIdAt(nl3::P_MASTER_VOL));
+        const float prevMasterVolNorm = masterVolParam != nullptr ? masterVolParam->getValue() : 0.78f;
+
         if (auto *extXml = xml->getChildByName("OpenAMExtendedSettings")) {
-            suite::ExtendedSettings restoredExt = getExtendedSettings();
+            suite::ExtendedSettings restoredExt = prevExt;
             restoredExt.fromXml(extXml);
+            if (prevLock) {
+                restoredExt.rt.lockMasterSection = true;
+                restoredExt.rt.masterVolumeDb = prevExt.rt.masterVolumeDb;
+                restoredExt.rt.limiterMode = prevExt.rt.limiterMode;
+                restoredExt.rt.limiterCeilingDb = prevExt.rt.limiterCeilingDb;
+            }
             applyExtendedSettings(restoredExt, false);
             xml->removeChildElement(extXml, true);
         }
@@ -1381,6 +1392,8 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
             : state.hasProperty("windowScale");
 
         apvts.replaceState(state);
+        if (prevLock && masterVolParam != nullptr)
+            masterVolParam->setValueNotifyingHost(prevMasterVolNorm);
         for (auto &ov : hwCcOverride_)
             ov.store(HW_CC_UNSET, std::memory_order_relaxed);
         midiCc.clearPerformance();
