@@ -211,16 +211,21 @@ private:
         return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
     }
 
-    static inline double polyBlep(double t, double dt) noexcept
+    static inline double polyBlep(double t, double dt, bool skipPost = false, double maxLook = 1.0) noexcept
     {
         if (dt <= 1e-9)
             return 0.0;
         if (t < dt) {
+            if (skipPost)
+                return 0.0;
             const double u = t / dt;
             return u + u - u * u - 1.0;
         }
         if (t > 1.0 - dt) {
-            const double u = (t - 1.0) / dt;
+            const double ahead = (1.0 - t) / dt;
+            if (ahead > maxLook)
+                return 0.0;
+            const double u = -ahead;
             return u * u + u + u + 1.0;
         }
         return 0.0;
@@ -265,19 +270,20 @@ private:
         return std::sin(tables::TWO_PI * ph);
     }
 
-    static inline double evalWaveSimple(int wave, double ph, double dt, double shape01, double dirSign = 1.0) noexcept
+    static inline double evalWaveSimple(int wave, double ph, double dt, double shape01,
+                                        double dirSign = 1.0, bool skipPostZero = false, double maxLook = 1.0) noexcept
     {
         if (wave == 0) {
             // Downward sawtooth matching Manual p. 53 artwork
             const double raw = 1.0 - 2.0 * ph;
-            return raw + dirSign * polyBlep(ph, dt);
+            return raw + dirSign * polyBlep(ph, dt, skipPostZero, maxLook);
         }
         if (wave == 1) {
             // Pulse width 50% (shape=0) down to 1% (shape=1), DC-compensated
             const double duty = 0.50 - 0.49 * shape01;
             double s = (ph < duty) ? 1.0 : -1.0;
-            s += dirSign * polyBlep(ph, dt);
-            s -= dirSign * polyBlep(wrap01(ph - duty), dt);
+            s += dirSign * polyBlep(ph, dt, skipPostZero, maxLook);
+            s -= dirSign * polyBlep(wrap01(ph - duty), dt, false, maxLook);
             const double dc = 2.0 * duty - 1.0;
             return s - dc;
         }
@@ -292,6 +298,26 @@ private:
             return std::clamp(driven, -1.0, 1.0);
         }
         return std::sin(tables::TWO_PI * ph);
+    }
+
+    static inline double preSyncEdgePostBlep(int wave, double prevPh, double slaveDt, double alpha) noexcept
+    {
+        if (slaveDt <= 1e-9 || (wave != 0 && wave != 1))
+            return 0.0;
+        const double endPh = prevPh + slaveDt * alpha;
+        double corr = 0.0;
+        auto addEdge = [&](double edge, double dir) noexcept {
+            const double ePos = (edge > prevPh) ? edge : (edge + 1.0);
+            if (ePos <= endPh) {
+                const double t = (ePos - prevPh) / slaveDt;
+                if (t < 1.0)
+                    corr -= dir * t * t;
+            }
+        };
+        addEdge(0.0, +1.0);
+        if (wave == 1)
+            addEdge(0.5, -1.0);
+        return corr;
     }
 
     double renderOsc1(const OscModInputs &in, double f1, double extLfmHz, double extDfmRad) noexcept
@@ -356,22 +382,23 @@ private:
             const double slaveDt = std::clamp(f1 * slaveRatio * invSr_, 0.0, 0.45);
             const double dfmTurn = extDfmRad * (1.0 / tables::TWO_PI);
             const double evalPh = wrap01(osc1Phase_ + dfmTurn);
-            double out = (syncSkip1_ ? evalWaveNaive(wave, evalPh, 0.0) : evalWaveSimple(wave, evalPh, slaveDt, 0.0)) + syncBlep1_;
+            const double masterDt = std::clamp((f1 + extLfmHz) * invSr_, -0.45, 0.45);
+            const double nextSync = osc1SyncPhase_ + masterDt;
+            const bool resetSlave = (nextSync >= 1.0 || nextSync < 0.0);
+            const double d = (nextSync >= 1.0 && masterDt > 1e-12)
+                ? std::clamp((nextSync - std::floor(nextSync)) / masterDt, 0.0, 1.0)
+                : 0.0;
+            const double alpha = 1.0 - d;
+            double out = evalWaveSimple(wave, evalPh, slaveDt, 0.0, 1.0, syncSkip1_, resetSlave ? alpha : 1.0) + syncBlep1_;
             syncBlep1_ = 0.0;
             syncSkip1_ = false;
-            const double masterDt = std::clamp((f1 + extLfmHz) * invSr_, -0.45, 0.45);
-            osc1SyncPhase_ += masterDt;
-            const bool resetSlave = (osc1SyncPhase_ >= 1.0 || osc1SyncPhase_ < 0.0);
+            osc1SyncPhase_ = nextSync;
             if (resetSlave) {
-                const double d = (osc1SyncPhase_ >= 1.0 && masterDt > 1e-12)
-                    ? std::clamp((osc1SyncPhase_ - std::floor(osc1SyncPhase_)) / masterDt, 0.0, 1.0)
-                    : 0.0;
-                const double alpha = 1.0 - d;
                 const double phBefore = wrap01(osc1Phase_ + slaveDt * alpha);
                 const double jump = evalWaveNaive(wave, wrap01(dfmTurn), 0.0) - evalWaveNaive(wave, wrap01(phBefore + dfmTurn), 0.0);
                 out += 0.5 * jump * d * d;
-                syncBlep1_ = -0.5 * jump * alpha * alpha;
-                syncSkip1_ = true;
+                syncBlep1_ = -0.5 * jump * alpha * alpha + preSyncEdgePostBlep(wave, evalPh, slaveDt, alpha);
+                syncSkip1_ = (extDfmRad == 0.0);
                 osc1SyncPhase_ = wrap01(osc1SyncPhase_);
                 osc1Phase_ = wrap01(d * slaveDt);
             } else {
@@ -518,18 +545,22 @@ private:
             }
             const double slaveRatio = cachedSync2Ratio_;
             const double slaveDt = std::clamp(f2 * slaveRatio * invSr_, 0.0, 0.45);
-            double out = (syncSkip2_ ? evalWaveNaive(wave, osc2Phase_, 0.0) : evalWaveSimple(wave, osc2Phase_, slaveDt, 0.0)) + syncBlep2_;
+            const double masterDt = std::clamp(f2 * invSr_, 0.0, 0.45);
+            const double nextSync = osc2SyncPhase_ + masterDt;
+            const bool resetSlave = (nextSync >= 1.0);
+            const double d = (resetSlave && masterDt > 1e-12)
+                ? std::clamp((nextSync - std::floor(nextSync)) / masterDt, 0.0, 1.0)
+                : 0.0;
+            const double alpha = 1.0 - d;
+            double out = evalWaveSimple(wave, osc2Phase_, slaveDt, 0.0, 1.0, syncSkip2_, resetSlave ? alpha : 1.0) + syncBlep2_;
             syncBlep2_ = 0.0;
             syncSkip2_ = false;
-            const double masterDt = std::clamp(f2 * invSr_, 0.0, 0.45);
-            osc2SyncPhase_ += masterDt;
-            if (osc2SyncPhase_ >= 1.0) {
-                const double d = masterDt > 1e-12 ? std::clamp((osc2SyncPhase_ - std::floor(osc2SyncPhase_)) / masterDt, 0.0, 1.0) : 0.0;
-                const double alpha = 1.0 - d;
+            osc2SyncPhase_ = nextSync;
+            if (resetSlave) {
                 const double phBefore = wrap01(osc2Phase_ + slaveDt * alpha);
                 const double jump = evalWaveNaive(wave, 0.0, 0.0) - evalWaveNaive(wave, phBefore, 0.0);
                 out += 0.5 * jump * d * d;
-                syncBlep2_ = -0.5 * jump * alpha * alpha;
+                syncBlep2_ = -0.5 * jump * alpha * alpha + preSyncEdgePostBlep(wave, osc2Phase_, slaveDt, alpha);
                 syncSkip2_ = true;
                 osc2SyncPhase_ -= std::floor(osc2SyncPhase_);
                 osc2Phase_ = wrap01(d * slaveDt);
