@@ -256,6 +256,11 @@ void OpenAmNl3Processor::prepareToPlay(double sampleRate, int)
 
 void OpenAmNl3Processor::releaseResources()
 {
+    reset();
+}
+
+void OpenAmNl3Processor::reset()
+{
     engine_.panic();
     safetyLimiter_.reset();
     postFx_.reset();
