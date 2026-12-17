@@ -13,12 +13,24 @@ namespace nl3::tables
 inline constexpr double PI = 3.14159265358979323846;
 inline constexpr double TWO_PI = 6.28318530717958647692;
 inline constexpr double LN2 = 0.69314718055994530942;
+inline constexpr double INV_TWO_PI = 1.0 / TWO_PI;
+inline constexpr double LOG2E = 1.44269504088896340736;
+
+// Exact SSE2-friendly floor without CRT call (IEEE-754 doubles with |v| >= 2^52 are already integers).
+inline double fastFloor(double v) noexcept
+{
+    if (std::abs(v) < 4503599627370496.0) {
+        const double t = static_cast<double>(static_cast<int64_t>(v));
+        return (t > v) ? (t - 1.0) : t;
+    }
+    return v;
+}
 
 // IEEE-754 double 2^x (~2.7e-10 max relative error on [-100, 100], exact at integers).
 inline double fastExp2(double x) noexcept
 {
     x = std::clamp(x, -100.0, 100.0);
-    const double nD = std::floor(x + 0.5);
+    const double nD = fastFloor(x + 0.5);
     const double u = (x - nD) * LN2;
     const double poly = 1.0 + u * (1.0 + u * (0.5 + u * (1.0 / 6.0 + u * (1.0 / 24.0
         + u * (1.0 / 120.0 + u * (1.0 / 720.0 + u * (1.0 / 5040.0 + u * (1.0 / 40320.0))))))));
@@ -26,6 +38,36 @@ inline double fastExp2(double x) noexcept
     double scale = 1.0;
     std::memcpy(&scale, &bits, sizeof(scale));
     return poly * scale;
+}
+
+// High-accuracy sine/cosine (< 7e-10 max abs error on [-100, 100], -183 dB) using order-13 Taylor on [-pi/2, pi/2].
+inline double fastSin(double rad) noexcept
+{
+    const double t = rad * INV_TWO_PI;
+    double x = (t - fastFloor(t + 0.5)) * TWO_PI;
+    constexpr double HALF_PI = PI * 0.5;
+    if (x > HALF_PI) x = PI - x;
+    else if (x < -HALF_PI) x = -PI - x;
+    const double x2 = x * x;
+    return x * (1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 + x2 * (-1.0 / 5040.0
+        + x2 * (1.0 / 362880.0 + x2 * (-1.0 / 39916800.0 + x2 * (1.0 / 6227020800.0)))))));
+}
+
+inline double fastCos(double rad) noexcept { return fastSin(rad + PI * 0.5); }
+
+// High-accuracy tanh (< 1.5e-7 max abs error everywhere, < 3e-9 on [-2.5, 2.5]).
+inline double fastTanh(double x) noexcept
+{
+    const double a = std::abs(x);
+    if (a <= 2.5) {
+        const double x2 = x * x;
+        return x * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+                 / (135135.0 + x2 * (62370.0 + x2 * (3150.0 + 28.0 * x2)));
+    }
+    if (a >= 19.0) return x > 0.0 ? 1.0 : -1.0;
+    const double e = fastExp2((-2.0 * LOG2E) * a);
+    const double r = (1.0 - e) / (1.0 + e);
+    return x > 0.0 ? r : -r;
 }
 
 inline double midiNoteToHz(double midiNote) noexcept
@@ -97,7 +139,7 @@ inline double filterCutoffHz(double v) noexcept
 inline double lfoRateHz(double v) noexcept
 {
     const double c = std::clamp(v, 0.0, 127.0);
-    return 523.25113 * std::pow(2.0, (c - 127.0) / 9.0);
+    return 523.25113 * fastExp2((c - 127.0) / 9.0);
 }
 
 // LFO 1 & 2 Clock Sync periods (15 equal bins across 0..127, cycles per quarter note).

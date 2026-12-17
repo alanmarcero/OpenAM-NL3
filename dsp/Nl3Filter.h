@@ -33,6 +33,7 @@ public:
         maxFreq_ = std::min(20000.0, sr_ * 0.45);
         cachedF1_ = -1.0;
         cachedF2_ = -1.0;
+        cachedLadG_ = -1.0;
         for (auto &ap : ap_)
             ap.invalidate();
     }
@@ -95,7 +96,7 @@ private:
         double stepDistLp(double x, double g, double k, double dist01) noexcept
         {
             const double drive = 1.0 + 9.0 * dist01 * dist01;
-            const double drivenIn = (dist01 > 0.001) ? (std::tanh(x * drive) / std::tanh(drive)) : x;
+            const double drivenIn = (dist01 > 0.001) ? (tables::fastTanh(x * drive) / tables::fastTanh(drive)) : x;
             const double a1 = 1.0 / (1.0 + g * (g + k));
             const double a2 = g * a1;
             const double a3 = g * a2;
@@ -105,10 +106,10 @@ private:
             // In-loop nonlinearity produces overtones above cutoff as shown on Manual p. 89
             const double satDrive = 1.0 + 4.5 * dist01;
             const double invSat = 1.0 / satDrive;
-            ic1 = std::tanh((2.0 * v1 - ic1) * satDrive) * invSat;
-            ic2 = std::tanh((2.0 * v2 - ic2) * satDrive) * invSat;
+            ic1 = tables::fastTanh((2.0 * v1 - ic1) * satDrive) * invSat;
+            ic2 = tables::fastTanh((2.0 * v2 - ic2) * satDrive) * invSat;
             const double postBoost = 1.0 + 0.55 * dist01;
-            return std::tanh(v2 * postBoost * (1.0 + 1.5 * dist01)) / std::tanh(1.0 + 1.5 * dist01);
+            return tables::fastTanh(v2 * postBoost * (1.0 + 1.5 * dist01)) / tables::fastTanh(1.0 + 1.5 * dist01);
         }
     };
 
@@ -215,50 +216,56 @@ private:
     {
         // ZDF 4-pole transistor ladder (uncompensated 1/(1+k) passband drop matching Manual p. 86)
         // estimate: k ceiling 3.88 (24dB LP) / 3.92 (Classic) for crisp ringing without runaway DC
-        const double kMax = classicMode ? 3.92 : 3.88;
-        if (r != cachedLadR_) {
+        const bool gChanged = (g != cachedLadG_ || classicMode != cachedLadClassic_);
+        const bool rChanged = (r != cachedLadR_);
+        if (rChanged) {
             cachedLadR_ = r;
             cachedLadRPow_ = std::pow(r, 0.85);
         }
-        const double k = kMax * cachedLadRPow_;
-        constexpr double gMax = 7.85; // tan(pi * 0.46) - clamp warped cutoff frequency, not G in (0, 1)
-        const double g1 = classicMode ? std::min(gMax, g * 1.18) : g;
-        const double g2 = g;
-        const double g4 = classicMode ? std::min(gMax, g * 0.86) : g;
+        if (gChanged) {
+            cachedLadG_ = g;
+            cachedLadClassic_ = classicMode;
+            constexpr double gMax = 7.85; // tan(pi * 0.46) - clamp warped cutoff frequency, not G in (0, 1)
+            const double g1 = classicMode ? std::min(gMax, g * 1.18) : g;
+            const double g2 = g;
+            const double g4 = classicMode ? std::min(gMax, g * 0.86) : g;
+            const double inv1 = 1.0 / (1.0 + g1);
+            const double inv2 = classicMode ? (1.0 / (1.0 + g2)) : inv1;
+            const double inv4 = classicMode ? (1.0 / (1.0 + g4)) : inv1;
+            ladG1_ = g1 * inv1;
+            ladG2_ = g2 * inv2;
+            ladG4_ = g4 * inv4;
+            const double g34 = ladG2_ * ladG4_;
+            ladS0_ = ladG2_ * g34 * inv1;
+            ladS1_ = g34 * inv2;
+            ladS2_ = ladG4_ * inv2;
+            ladS3_ = inv4;
+            ladG_ = ladG1_ * ladG2_ * g34;
+        }
+        const double k = (classicMode ? 3.92 : 3.88) * cachedLadRPow_;
+        if (gChanged || rChanged)
+            ladInvKG_ = 1.0 / (1.0 + k * ladG_);
 
-        const double inv1 = 1.0 / (1.0 + g1);
-        const double inv2 = classicMode ? (1.0 / (1.0 + g2)) : inv1;
-        const double inv4 = classicMode ? (1.0 / (1.0 + g4)) : inv1;
-        const double G1 = g1 * inv1;
-        const double G2 = g2 * inv2;
-        const double G3 = G2;
-        const double G4 = g4 * inv4;
-
-        const double G = G1 * G2 * G3 * G4;
-        const double S = G2 * G3 * G4 * (ladder_[0] * inv1)
-                       + G3 * G4 * (ladder_[1] * inv2)
-                       + G4 * (ladder_[2] * inv2)
-                       + (ladder_[3] * inv4);
-
-        const double u = (x - k * S) / (1.0 + k * G);
-        const double satIn = classicMode ? std::tanh(u * 1.25) * 0.8 : std::tanh(u * 0.85) * 1.176;
+        const double S = ladS0_ * ladder_[0] + ladS1_ * ladder_[1] + ladS2_ * ladder_[2] + ladS3_ * ladder_[3];
+        const double u = (x - k * S) * ladInvKG_;
+        const double satIn = classicMode ? tables::fastTanh(u * 1.25) * 0.8 : tables::fastTanh(u * 0.85) * 1.176;
 
         auto stage = [](double input, double Gval, double &state, bool sat) noexcept -> double {
             const double v = (input - state) * Gval;
             const double y = v + state;
             state = y + v;
             if (sat) {
-                const double sy = std::tanh(y * 1.1) * 0.909;
+                const double sy = tables::fastTanh(y * 1.1) * 0.909;
                 state = std::clamp(state, -2.5, 2.5);
                 return sy;
             }
             return y;
         };
 
-        const double y1 = stage(satIn, G1, ladder_[0], classicMode);
-        const double y2 = stage(y1, G2, ladder_[1], classicMode);
-        const double y3 = stage(y2, G3, ladder_[2], classicMode);
-        const double y4 = stage(y3, G4, ladder_[3], classicMode);
+        const double y1 = stage(satIn, ladG1_, ladder_[0], classicMode);
+        const double y2 = stage(y1, ladG2_, ladder_[1], classicMode);
+        const double y3 = stage(y2, ladG2_, ladder_[2], classicMode);
+        const double y4 = stage(y3, ladG4_, ladder_[3], classicMode);
         for (double &s : ladder_)
             s = flushDn(s);
         return classicMode ? (0.14 * y2 + 0.86 * y4) : y4;
@@ -410,6 +417,10 @@ private:
     double cachedSvfK_ = 2.0;
     double cachedLadR_ = -1.0;
     double cachedLadRPow_ = 0.0;
+    double cachedLadG_ = -1.0;
+    bool cachedLadClassic_ = false;
+    double ladG1_ = 0.0, ladG2_ = 0.0, ladG4_ = 0.0, ladG_ = 0.0, ladInvKG_ = 1.0;
+    double ladS0_ = 0.0, ladS1_ = 0.0, ladS2_ = 0.0, ladS3_ = 0.0;
     double cachedR75_ = -1.0;
     double cachedRPow75_ = 0.0;
     double cachedR65_ = -1.0;
