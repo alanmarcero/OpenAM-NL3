@@ -285,14 +285,6 @@ public:
         const bool kbtOn = (p.core[P_FILT1_KBT] != 0);
         const double octaveShiftSemi = static_cast<double>((p.core[P_OCTAVE_SHIFT] - 2) * 12);
 
-        const bool hasAudioRatePitchMod = (lfo1Dest <= 2 && lfo1AmtCached_ > 0.0)
-                                       || (lfo2Dest <= 2 && lfo2AmtCached_ > 0.0)
-                                       || (menvDest <= 2 && menvAmtCached_ > 0.0);
-        const bool hasAudioRateFiltMod = (lfo1Dest >= 3 && lfo1Dest <= 5 && lfo1AmtCached_ > 0.0)
-                                      || (lfo2Dest >= 3 && lfo2Dest <= 5 && lfo2AmtCached_ > 0.0)
-                                      || (menvDest >= 3 && menvDest <= 5 && menvAmtCached_ > 0.0)
-                                      || (fEnvAmtCached_ > 0.0);
-
         int idx = 0;
         while (idx < numSamples) {
             if (ctrlCountdown_ <= 0) {
@@ -302,12 +294,30 @@ public:
             const int step = std::min(numSamples - idx, ctrlCountdown_);
             ctrlCountdown_ -= step;
 
+            const double maxLfo1Amt = (menvDest == 11 && !muteMenv && menvAmtCached_ > 0.0)
+                ? (lfo1AmtCached_ + menvAmtCached_)
+                : lfo1AmtCached_;
+            const bool hasAudioRatePitchMod = (lfo1Dest <= 2 && maxLfo1Amt > 0.0)
+                                           || (lfo2Dest <= 2 && lfo2AmtCached_ > 0.0)
+                                           || (menvDest <= 2 && menvAmtCached_ > 0.0);
+            const bool hasAudioRateFiltMod = (lfo1Dest >= 3 && lfo1Dest <= 5 && maxLfo1Amt > 0.0)
+                                          || (lfo2Dest >= 3 && lfo2Dest <= 5 && lfo2AmtCached_ > 0.0)
+                                          || (menvDest >= 3 && menvDest <= 5 && menvAmtCached_ > 0.0)
+                                          || (fEnvAmtCached_ > 0.0);
+
             // Static base OscModInputs & FilterInputs for this <=16-sample sub-block
             OscModInputs oi = cachedOscIn_;
             FilterInputs fi = cachedFiltIn_;
 
+            bool hasVib = false;
+            for (int k = 0; k < step; ++k) {
+                if (std::abs(vibBuf[idx + k]) > 1e-9) {
+                    hasVib = true;
+                    break;
+                }
+            }
             const bool gliding = std::abs(currentPitch_ - targetPitch_) > 1e-6;
-            const bool needPitchUpdate = gliding || hasAudioRatePitchMod || std::abs(vibBuf[idx]) > 1e-9;
+            const bool needPitchUpdate = gliding || hasAudioRatePitchMod || hasVib;
             const bool needFiltUpdate = hasAudioRateFiltMod || (gliding && kbtOn);
 
             double curBaseF1Hz = cachedBaseF1Hz_;
@@ -394,14 +404,14 @@ public:
                 routeCommon(menvDest, menvMod);
                 if (menvDest == 10) oscMixOffset += menvMod;
 
-                const double commonNote = currentPitch_ + octaveShiftSemi + ctx.pitchBendSemi
-                                        + vibBuf[sIdx] + ctx.masterTuneSemi
+                const double commonNote = currentPitch_ + voiceNoteOffsetSemi_ + octaveShiftSemi
+                                        + ctx.pitchBendSemi + mpePitchBendSemi_ + vibBuf[sIdx] + ctx.masterTuneSemi
                                         + ((stackDetuneCents_ + cachedDriftCents_) * 0.01);
                 if (needPitchUpdate || osc1PitchSemi != 0.0 || osc2PitchSemi != 0.0) {
                     const double baseHz = tables::midiNoteToHz(commonNote);
                     oi.osc1FreqHz = (osc1PitchSemi == 0.0) ? baseHz : tables::midiNoteToHz(commonNote + osc1PitchSemi);
                     oi.osc2BaseFreqHz = baseHz;
-                    oi.osc2PitchModRatio = (osc2PitchSemi == 0.0) ? 1.0 : std::exp2(osc2PitchSemi / 12.0);
+                    oi.osc2PitchModRatio = (osc2PitchSemi == 0.0) ? 1.0 : tables::fastExp2(osc2PitchSemi / 12.0);
                     oi.voiceNote = commonNote;
                 }
 
@@ -459,7 +469,7 @@ public:
                 const double rawOut = voiceAudio * preAmpGain * ampEnvVal * cachedOutGain_;
                 const double dcClean = rawOut - dcPrevX_ + dcCoeff_ * dcPrevY_;
                 dcPrevX_ = rawOut;
-                dcPrevY_ = dcClean;
+                dcPrevY_ = std::abs(dcClean) < 1e-30 ? 0.0 : dcClean;
 
                 if (lfoPan == 0.0) {
                     sumL[sIdx] += dcClean * cachedPanL_;
@@ -621,18 +631,17 @@ private:
     void pushHalfband(double s) noexcept
     {
         osHist_[static_cast<size_t>(osHistIdx_)] = s;
-        osHistIdx_ = (osHistIdx_ + 1) % HB_TAPS;
+        osHistIdx_ = (osHistIdx_ + 1) & 15;
     }
 
     double evalHalfband() const noexcept
     {
-        double acc = 0.0;
-        int idx = osHistIdx_;
-        for (int i = 0; i < HB_TAPS; ++i) {
-            acc += HB_COEFFS[i] * osHist_[static_cast<size_t>(idx)];
-            idx = (idx + 1) % HB_TAPS;
-        }
-        return acc;
+        const unsigned i = static_cast<unsigned>(osHistIdx_);
+        return HB_COEFFS[0] * (osHist_[(i - 15U) & 15U] + osHist_[(i - 1U) & 15U])
+             + HB_COEFFS[2] * (osHist_[(i - 13U) & 15U] + osHist_[(i - 3U) & 15U])
+             + HB_COEFFS[4] * (osHist_[(i - 11U) & 15U] + osHist_[(i - 5U) & 15U])
+             + HB_COEFFS[6] * (osHist_[(i - 9U) & 15U] + osHist_[(i - 7U) & 15U])
+             + 0.500000 * osHist_[(i - 8U) & 15U];
     }
 
     double sr_ = 44100.0;
@@ -695,7 +704,7 @@ private:
 
     double dcPrevX_ = 0.0;
     double dcPrevY_ = 0.0;
-    std::array<double, HB_TAPS> osHist_ = {};
+    std::array<double, 16> osHist_ = {};
     int osHistIdx_ = 0;
 };
 

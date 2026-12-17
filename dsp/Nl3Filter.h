@@ -31,6 +31,10 @@ public:
         sr_ = std::max(8000.0, sampleRate);
         invSr_ = 1.0 / sr_;
         maxFreq_ = std::min(20000.0, sr_ * 0.45);
+        cachedF1_ = -1.0;
+        cachedF2_ = -1.0;
+        for (auto &ap : ap_)
+            ap.invalidate();
     }
 
     void reset() noexcept
@@ -81,8 +85,8 @@ private:
             const double v3 = x - ic2;
             const double v1 = a1 * ic1 + a2 * v3;
             const double v2 = ic2 + a2 * ic1 + a3 * v3;
-            ic1 = 2.0 * v1 - ic1;
-            ic2 = 2.0 * v2 - ic2;
+            ic1 = flushDn(2.0 * v1 - ic1);
+            ic2 = flushDn(2.0 * v2 - ic2);
             const double hp = x - k * v1 - v2;
             return {v2, v1, hp, hp + v2};
         }
@@ -113,6 +117,10 @@ private:
     {
         double z1 = 0.0;
         double z2 = 0.0;
+        double cachedW0 = -1.0;
+        double cachedQ = -1.0;
+        double b0 = 0.0;
+        double b1 = 0.0;
 
         void reset() noexcept
         {
@@ -120,22 +128,77 @@ private:
             z2 = 0.0;
         }
 
+        void invalidate() noexcept
+        {
+            cachedW0 = -1.0;
+            cachedQ = -1.0;
+        }
+
         double step(double x, double w0, double q) noexcept
         {
-            const double sn = std::sin(w0);
-            const double cs = std::cos(w0);
-            const double alpha = sn / (2.0 * q);
-            const double invA0 = 1.0 / (1.0 + alpha);
-            const double b0 = (1.0 - alpha) * invA0;
-            const double b1 = (-2.0 * cs) * invA0;
+            if (w0 != cachedW0 || q != cachedQ) {
+                cachedW0 = w0;
+                cachedQ = q;
+                const double sn = std::sin(w0);
+                const double cs = std::cos(w0);
+                const double alpha = sn / (2.0 * q);
+                const double invA0 = 1.0 / (1.0 + alpha);
+                b0 = (1.0 - alpha) * invA0;
+                b1 = (-2.0 * cs) * invA0;
+            }
             const double y = b0 * x + z1;
-            z1 = b1 * x - b1 * y + z2;
-            z2 = x - b0 * y;
+            z1 = flushDn(b1 * x - b1 * y + z2);
+            z2 = flushDn(x - b0 * y);
             return y;
         }
     };
 
     static inline double flushDn(double x) noexcept { return std::abs(x) < 1e-30 ? 0.0 : x; }
+
+    static inline double fastTan(double x) noexcept
+    {
+        if (x < 0.6) {
+            const double x2 = x * x;
+            return x * (945.0 - x2 * (105.0 - x2)) / (945.0 - x2 * (420.0 - 15.0 * x2));
+        }
+        return std::tan(x);
+    }
+
+    inline double warpF1(double f1) noexcept
+    {
+        if (f1 != cachedF1_) {
+            cachedF1_ = f1;
+            cachedG1_ = fastTan(tables::PI * f1 * invSr_);
+        }
+        return cachedG1_;
+    }
+
+    inline double warpF2(double f2) noexcept
+    {
+        if (f2 != cachedF2_) {
+            cachedF2_ = f2;
+            cachedG2_ = fastTan(tables::PI * f2 * invSr_);
+        }
+        return cachedG2_;
+    }
+
+    double resPow75(double r) noexcept
+    {
+        if (r != cachedR75_) {
+            cachedR75_ = r;
+            cachedRPow75_ = std::pow(r, 0.75);
+        }
+        return cachedRPow75_;
+    }
+
+    double resPow65(double r) noexcept
+    {
+        if (r != cachedR65_) {
+            cachedR65_ = r;
+            cachedRPow65_ = std::pow(r, 0.65);
+        }
+        return cachedRPow65_;
+    }
 
     double svfDamping(double r) noexcept
     {
@@ -161,25 +224,27 @@ private:
         constexpr double gMax = 7.85; // tan(pi * 0.46) - clamp warped cutoff frequency, not G in (0, 1)
         const double g1 = classicMode ? std::min(gMax, g * 1.18) : g;
         const double g2 = g;
-        const double g3 = g;
         const double g4 = classicMode ? std::min(gMax, g * 0.86) : g;
 
-        const double G1 = g1 / (1.0 + g1);
-        const double G2 = g2 / (1.0 + g2);
-        const double G3 = g3 / (1.0 + g3);
-        const double G4 = g4 / (1.0 + g4);
+        const double inv1 = 1.0 / (1.0 + g1);
+        const double inv2 = classicMode ? (1.0 / (1.0 + g2)) : inv1;
+        const double inv4 = classicMode ? (1.0 / (1.0 + g4)) : inv1;
+        const double G1 = g1 * inv1;
+        const double G2 = g2 * inv2;
+        const double G3 = G2;
+        const double G4 = g4 * inv4;
 
         const double G = G1 * G2 * G3 * G4;
-        const double S = G2 * G3 * G4 * (ladder_[0] / (1.0 + g1))
-                       + G3 * G4 * (ladder_[1] / (1.0 + g2))
-                       + G4 * (ladder_[2] / (1.0 + g3))
-                       + (ladder_[3] / (1.0 + g4));
+        const double S = G2 * G3 * G4 * (ladder_[0] * inv1)
+                       + G3 * G4 * (ladder_[1] * inv2)
+                       + G4 * (ladder_[2] * inv2)
+                       + (ladder_[3] * inv4);
 
         const double u = (x - k * S) / (1.0 + k * G);
         const double satIn = classicMode ? std::tanh(u * 1.25) * 0.8 : std::tanh(u * 0.85) * 1.176;
 
-        auto stage = [](double input, double gVal, double &state, bool sat) noexcept -> double {
-            const double v = (input - state) * (gVal / (1.0 + gVal));
+        auto stage = [](double input, double Gval, double &state, bool sat) noexcept -> double {
+            const double v = (input - state) * Gval;
             const double y = v + state;
             state = y + v;
             if (sat) {
@@ -190,10 +255,10 @@ private:
             return y;
         };
 
-        const double y1 = stage(satIn, g1, ladder_[0], classicMode);
-        const double y2 = stage(y1, g2, ladder_[1], classicMode);
-        const double y3 = stage(y2, g3, ladder_[2], classicMode);
-        const double y4 = stage(y3, g4, ladder_[3], classicMode);
+        const double y1 = stage(satIn, G1, ladder_[0], classicMode);
+        const double y2 = stage(y1, G2, ladder_[1], classicMode);
+        const double y3 = stage(y2, G3, ladder_[2], classicMode);
+        const double y4 = stage(y3, G4, ladder_[3], classicMode);
         for (double &s : ladder_)
             s = flushDn(s);
         return classicMode ? (0.14 * y2 + 0.86 * y4) : y4;
@@ -201,7 +266,7 @@ private:
 
     double processSingle(double x, double f1, double r, int type, int slope, double dist01) noexcept
     {
-        const double g = std::tan(tables::PI * f1 * invSr_);
+        const double g = warpF1(f1);
 
         // 4: CLASSIC (fixed non-linear 12-24 dB Minimoog-inspired ladder)
         if (type == 4)
@@ -213,7 +278,7 @@ private:
 
         // 3: BR (fixed 12+12 dB Notch)
         if (type == 3) {
-            const double k = 2.0 - 1.85 * std::pow(r, 0.75);
+            const double k = 2.0 - 1.85 * resPow75(r);
             return svf1_.step(x, g, k).notch;
         }
 
@@ -230,7 +295,7 @@ private:
                 const double norm = 0.65 + 0.35 * k;
                 return svf1_.step(x, g, k).bp * norm;
             }
-            const double k2 = 2.0 - 1.75 * std::pow(r, 0.75);
+            const double k2 = 2.0 - 1.75 * resPow75(r);
             const double s1 = svf1_.step(x, g, k2).bp;
             return svf2_.step(s1, g, k2).bp * (0.85 + 0.4 * k2);
         }
@@ -264,36 +329,36 @@ private:
         }
         if (slope == 1)
             return svf1_.step(x, g, svfDamping(r)).hp;
-        const double k2 = 2.0 - 1.78 * std::pow(r, 0.75);
+        const double k2 = 2.0 - 1.78 * resPow75(r);
         const double hp1 = svf1_.step(x, g, k2).hp;
         return svf2_.step(hp1, g, k2).hp;
     }
 
     double processMulti(double x, double f1, double f2, double f2Param, double r, int type) noexcept
     {
-        const double g1 = std::tan(tables::PI * f1 * invSr_);
-        const double g2 = std::tan(tables::PI * f2 * invSr_);
-        const double k = svfDamping(r);
+        if (type < 4) {
+            const double g1 = warpF1(f1);
+            const double g2 = warpF2(f2);
+            const double k = svfDamping(r);
 
-        // 0: LP-BP Parallel
-        if (type == 0) {
-            const double lp = svf1_.step(x, g1, k).lp;
-            const double bp = svf2_.step(x, g2, k).bp * (0.65 + 0.35 * k);
-            return 0.707 * (lp + bp);
-        }
-        // 1: LP-HP Parallel (matched passband polarity per Manual p. 92 plot)
-        if (type == 1) {
-            const double lp = svf1_.step(x, g1, k).lp;
-            const double hp = svf2_.step(x, g2, k).hp;
-            return 0.707 * (lp + hp);
-        }
-        // 2: HP-LP Series (F1 > F2 attenuates toward silence per Manual p. 93)
-        if (type == 2) {
-            const double hp = svf1_.step(x, g1, k).hp;
-            return svf2_.step(hp, g2, k).lp;
-        }
-        // 3: BP-BP Parallel
-        if (type == 3) {
+            // 0: LP-BP Parallel
+            if (type == 0) {
+                const double lp = svf1_.step(x, g1, k).lp;
+                const double bp = svf2_.step(x, g2, k).bp * (0.65 + 0.35 * k);
+                return 0.707 * (lp + bp);
+            }
+            // 1: LP-HP Parallel (matched passband polarity per Manual p. 92 plot)
+            if (type == 1) {
+                const double lp = svf1_.step(x, g1, k).lp;
+                const double hp = svf2_.step(x, g2, k).hp;
+                return 0.707 * (lp + hp);
+            }
+            // 2: HP-LP Series (F1 > F2 attenuates toward silence per Manual p. 93)
+            if (type == 2) {
+                const double hp = svf1_.step(x, g1, k).hp;
+                return svf2_.step(hp, g2, k).lp;
+            }
+            // 3: BP-BP Parallel
             const double norm = 0.65 + 0.35 * k;
             const double bp1 = svf1_.step(x, g1, k).bp * norm;
             const double bp2 = svf2_.step(x, g2, k).bp * norm;
@@ -302,8 +367,12 @@ private:
 
         // 4: Multi Peak & 5: Multi Notch (3 x 180-deg allpass filters, Manual pp. 95-96)
         // estimate: spread ratio 1.12x to 4.2x controlled by Frequency2
-        const double spreadNorm = std::clamp(f2Param, 0.0, 127.0) / 127.0;
-        const double spread = 1.12 * std::pow(3.75, spreadNorm);
+        if (f2Param != cachedSpreadParam_) {
+            cachedSpreadParam_ = f2Param;
+            const double spreadNorm = std::clamp(f2Param, 0.0, 127.0) / 127.0;
+            cachedSpread_ = 1.12 * std::pow(3.75, spreadNorm);
+        }
+        const double spread = cachedSpread_;
         const double fa = std::clamp(f1 / spread, 18.0, maxFreq_ * 0.92);
         const double fb = std::clamp(f1, 18.0, maxFreq_ * 0.92);
         const double fc = std::clamp(f1 * spread, 18.0, maxFreq_ * 0.92);
@@ -311,32 +380,42 @@ private:
 
         if (type == 4) {
             // Multi Peak: 3 allpasses with feedback only
-            const double fbGain = 0.92 * std::pow(r, 0.65);
+            const double fbGain = 0.92 * resPow65(r);
             const double u = std::tanh(x - fbGain * multiFbState_);
             double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
             y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
             y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
-            multiFbState_ = y;
+            multiFbState_ = flushDn(y);
             return u * (1.0 - 0.45 * fbGain);
         }
 
         // Multi Notch: 3 allpasses with feed-forward + feedback (phaser notches + inter-notch peaks)
-        const double fbGain = 0.85 * std::pow(r, 0.75);
+        const double fbGain = 0.85 * resPow75(r);
         const double u = std::tanh(x + fbGain * multiFbState_);
         double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
         y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
         y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
-        multiFbState_ = y;
+        multiFbState_ = flushDn(y);
         return 0.5 * (x + y);
     }
 
     double sr_ = 44100.0;
     double invSr_ = 1.0 / 44100.0;
     double maxFreq_ = 20000.0;
+    double cachedF1_ = -1.0;
+    double cachedG1_ = 0.0;
+    double cachedF2_ = -1.0;
+    double cachedG2_ = 0.0;
     double cachedSvfR_ = -1.0;
     double cachedSvfK_ = 2.0;
     double cachedLadR_ = -1.0;
     double cachedLadRPow_ = 0.0;
+    double cachedR75_ = -1.0;
+    double cachedRPow75_ = 0.0;
+    double cachedR65_ = -1.0;
+    double cachedRPow65_ = 0.0;
+    double cachedSpreadParam_ = -1.0;
+    double cachedSpread_ = 1.12;
     ZdfSvf svf1_;
     ZdfSvf svf2_;
     double onePoleState_ = 0.0;
