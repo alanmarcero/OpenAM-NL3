@@ -401,7 +401,7 @@ public:
                     const double baseHz = tables::midiNoteToHz(commonNote);
                     oi.osc1FreqHz = (osc1PitchSemi == 0.0) ? baseHz : tables::midiNoteToHz(commonNote + osc1PitchSemi);
                     oi.osc2BaseFreqHz = baseHz;
-                    oi.osc2PitchModRatio = (osc2PitchSemi == 0.0) ? 1.0 : std::pow(2.0, osc2PitchSemi / 12.0);
+                    oi.osc2PitchModRatio = (osc2PitchSemi == 0.0) ? 1.0 : std::exp2(osc2PitchSemi / 12.0);
                     oi.voiceNote = commonNote;
                 }
 

@@ -135,11 +135,17 @@ private:
         }
     };
 
-    static inline double svfDamping(double r) noexcept
+    static inline double flushDn(double x) noexcept { return std::abs(x) < 1e-30 ? 0.0 : x; }
+
+    double svfDamping(double r) noexcept
     {
         // Q=0.5 (k=2.0) at r=0 down to sharp ringing near self-oscillation at r=1
         // estimate: concave mapping for smooth hardware-like resonance sweep
-        return 2.0 - 1.93 * std::pow(r, 0.72);
+        if (r != cachedSvfR_) {
+            cachedSvfR_ = r;
+            cachedSvfK_ = 2.0 - 1.93 * std::pow(r, 0.72);
+        }
+        return cachedSvfK_;
     }
 
     double stepLadder4(double x, double g, double r, bool classicMode) noexcept
@@ -147,11 +153,16 @@ private:
         // ZDF 4-pole transistor ladder (uncompensated 1/(1+k) passband drop matching Manual p. 86)
         // estimate: k ceiling 3.88 (24dB LP) / 3.92 (Classic) for crisp ringing without runaway DC
         const double kMax = classicMode ? 3.92 : 3.88;
-        const double k = kMax * std::pow(r, 0.85);
-        const double g1 = classicMode ? std::min(0.92, g * 1.18) : g;
+        if (r != cachedLadR_) {
+            cachedLadR_ = r;
+            cachedLadRPow_ = std::pow(r, 0.85);
+        }
+        const double k = kMax * cachedLadRPow_;
+        constexpr double gMax = 7.85; // tan(pi * 0.46) - clamp warped cutoff frequency, not G in (0, 1)
+        const double g1 = classicMode ? std::min(gMax, g * 1.18) : g;
         const double g2 = g;
         const double g3 = g;
-        const double g4 = classicMode ? std::min(0.92, g * 0.86) : g;
+        const double g4 = classicMode ? std::min(gMax, g * 0.86) : g;
 
         const double G1 = g1 / (1.0 + g1);
         const double G2 = g2 / (1.0 + g2);
@@ -183,6 +194,8 @@ private:
         const double y2 = stage(y1, g2, ladder_[1], classicMode);
         const double y3 = stage(y2, g3, ladder_[2], classicMode);
         const double y4 = stage(y3, g4, ladder_[3], classicMode);
+        for (double &s : ladder_)
+            s = flushDn(s);
         return classicMode ? (0.14 * y2 + 0.86 * y4) : y4;
     }
 
@@ -227,7 +240,9 @@ private:
             if (slope == 0) {
                 const double v = (x - onePoleState_) * (g / (1.0 + g));
                 const double lp1 = v + onePoleState_;
-                onePoleState_ = lp1 + v;
+                onePoleState_ = flushDn(lp1 + v);
+                if (r <= 1e-9)
+                    return lp1;
                 // Subtle resonant presence when res > 0 (verified via 6dB Velocity patch res=62)
                 const double bp = svf1_.step(x, g, svfDamping(r)).bp;
                 return lp1 + 0.35 * r * bp;
@@ -241,7 +256,9 @@ private:
         if (slope == 0) {
             const double v = (x - onePoleState_) * (g / (1.0 + g));
             const double lp1 = v + onePoleState_;
-            onePoleState_ = lp1 + v;
+            onePoleState_ = flushDn(lp1 + v);
+            if (r <= 1e-9)
+                return x - lp1;
             const double bp = svf1_.step(x, g, svfDamping(r)).bp;
             return (x - lp1) + 0.35 * r * bp;
         }
@@ -316,6 +333,10 @@ private:
     double sr_ = 44100.0;
     double invSr_ = 1.0 / 44100.0;
     double maxFreq_ = 20000.0;
+    double cachedSvfR_ = -1.0;
+    double cachedSvfK_ = 2.0;
+    double cachedLadR_ = -1.0;
+    double cachedLadRPow_ = 0.0;
     ZdfSvf svf1_;
     ZdfSvf svf2_;
     double onePoleState_ = 0.0;
