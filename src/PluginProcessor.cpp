@@ -1663,10 +1663,6 @@ void OpenAmNl3Processor::applyExtendedSettings(const suite::ExtendedSettings &se
     {
         std::lock_guard<std::mutex> lock(settingsMutex_);
         extSettings_ = settings;
-        if (extSettings_.rt.zeroLatencyMode
-            && extSettings_.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)) {
-            extSettings_.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Brickwall);
-        }
     }
     refreshAudioThreadConfig();
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr
@@ -1689,10 +1685,11 @@ void OpenAmNl3Processor::refreshAudioThreadConfig()
             tuningTable_.resetTo12Tet(copy.rt.masterTuneA4Hz, copy.rt.masterTuneCents);
     }
 
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(copy.rt.limiterMode));
+    const auto mode = suite::SafetyLimiter::effectiveMode(copy.rt.limiterMode, copy.rt.zeroLatencyMode);
+    safetyLimiter_.setMode(mode);
     safetyLimiter_.setCeilingDb(copy.rt.limiterCeilingDb);
     safetyLimiter_.setMasterVolumeDb(copy.rt.masterVolumeDb);
-    desiredLatencySamples_.store(safetyLimiter_.latencySamples(), std::memory_order_release);
+    desiredLatencySamples_.store(suite::SafetyLimiter::latencyForMode(mode), std::memory_order_release);
 
     rtSettingsBuf_.publish(copy.rt);
 
