@@ -70,6 +70,7 @@ public:
         cachedNoise2Freq_ = -1.0;
         cachedNoise2Shape_ = -1.0;
         cachedOsc2Coarse_ = -1.0e9;
+        cachedDsCarrier_ = -1.0e9;
         cachedSync1Tune_ = -1.0;
         cachedSync2Tune_ = -1.0;
     }
@@ -161,16 +162,16 @@ public:
             const double dmNote = in.voiceNote + (effModAmt - 64.0);
             const double dmHz = std::clamp(tables::midiNoteToHz(dmNote), 1.0, sr_ * 0.45);
             dmPhase_ = wrap01(dmPhase_ + dmHz * invSr_);
-            dmOsc = std::sin(tables::TWO_PI * dmPhase_);
+            dmOsc = tables::fastSin(tables::TWO_PI * dmPhase_);
         }
         const bool distOn = (in.oscModType == 1 && effModAmt > 0.0);
         const double distDrive = distOn ? (1.0 + 14.0 * (effModAmt / 127.0) * (effModAmt / 127.0)) : 1.0;
-        const double invTanhDrive = distOn ? (1.0 / std::tanh(distDrive)) : 1.0;
+        const double invTanhDrive = distOn ? (1.0 / tables::fastTanh(distDrive)) : 1.0;
         auto applyPostMixMod = [&](double sig) noexcept -> double {
             if (dmOn)
-                return std::tanh(2.4 * (sig * dmOsc)) * 0.85;
+                return tables::fastTanh(2.4 * (sig * dmOsc)) * 0.85;
             if (distOn)
-                return std::tanh(distDrive * sig) * invTanhDrive;
+                return tables::fastTanh(distDrive * sig) * invTanhDrive;
             return sig;
         };
 
@@ -197,7 +198,8 @@ public:
 private:
     static inline double wrap01(double p) noexcept
     {
-        p -= std::floor(p);
+        if (p >= 0.0 && p < 1.0) return p;
+        p -= tables::fastFloor(p);
         return p < 0.0 ? p + 1.0 : p;
     }
 
@@ -267,7 +269,7 @@ private:
             const double gain = 1.0 + 5.0 * shape01 * shape01;
             return std::clamp(tri * gain, -1.0, 1.0);
         }
-        return std::sin(tables::TWO_PI * ph);
+        return tables::fastSin(tables::TWO_PI * ph);
     }
 
     static inline double evalWaveSimple(int wave, double ph, double dt, double shape01,
@@ -297,7 +299,7 @@ private:
             const double driven = tri * gain;
             return std::clamp(driven, -1.0, 1.0);
         }
-        return std::sin(tables::TWO_PI * ph);
+        return tables::fastSin(tables::TWO_PI * ph);
     }
 
     static inline double preSyncEdgePostBlep(int wave, double prevPh, double slaveDt, double alpha) noexcept
@@ -333,13 +335,13 @@ private:
             // Additive: Sine 1B = 2:1 (+1 oct); Dual Sine FM: Sine 1B = 1:1 (Manual p. 58 vs p. 59)
             const double f1B = syncOn ? f1 : (2.0 * f1);
             osc1BPhase_ = wrap01(osc1BPhase_ + f1B * invSr_);
-            const double s1B = std::sin(tables::TWO_PI * osc1BPhase_);
+            const double s1B = tables::fastSin(tables::TWO_PI * osc1BPhase_);
             if (syncOn) {
                 const double idx1 = tables::dfmIndexRadians(in.osc1FmAmt);
-                return std::sin(tables::TWO_PI * osc1Phase_ + idx1 * s1B + extDfmRad);
+                return tables::fastSin(tables::TWO_PI * osc1Phase_ + idx1 * s1B + extDfmRad);
             }
             const double lvlB = std::clamp(in.osc1Shape, 0.0, 127.0) / 127.0;
-            const double s1A = std::sin(tables::TWO_PI * osc1Phase_ + extDfmRad);
+            const double s1A = tables::fastSin(tables::TWO_PI * osc1Phase_ + extDfmRad);
             return (s1A + lvlB * s1B) / (1.0 + 0.5 * lvlB);
         }
 
@@ -416,7 +418,7 @@ private:
             // estimate: max beta 1.45 rad matches Manual p. 55 sawtooth-like sweep
             const double beta = 1.45 * shape01;
             const double fb = 0.5 * (osc1SineFb1_ + osc1SineFb2_);
-            const double y = std::sin(tables::TWO_PI * osc1Phase_ + beta * fb + extDfmRad);
+            const double y = tables::fastSin(tables::TWO_PI * osc1Phase_ + beta * fb + extDfmRad);
             osc1SineFb2_ = osc1SineFb1_;
             osc1SineFb1_ = y;
             return y;
@@ -425,7 +427,7 @@ private:
         return evalWaveSimple(wave, evalPh, std::abs(instDt), shape01, instDt >= 0.0 ? 1.0 : -1.0);
     }
 
-    double renderOsc2(const OscModInputs &in, double f1) noexcept
+    double renderOsc2(const OscModInputs &in, double /*f1*/) noexcept
     {
         const int wave = in.osc2Wave;
         const bool syncOn = in.osc2Sync != 0;
@@ -434,38 +436,39 @@ private:
 
         // Dual Sine / Dual Sine FM on Osc 2
         if (wave == 5) {
-            double f2A = f1;
-            double f2B = f1;
-            if (kbtOff) {
-                f2A = tables::osc2FixedHz(in.osc2CarrierPitch, 64.0) * in.osc2PitchModRatio;
-                const double relRatio = partialMode
-                    ? tables::partialRatio(static_cast<int>(std::lround(in.osc2ModPitch)))
-                    : tables::fastExp2(tables::dualSineModulatorSemitones(static_cast<int>(std::lround(in.osc2ModPitch))) / 12.0);
-                f2B = f2A * relRatio;
-            }
-            if (!kbtOff) {
-                const int cVal = static_cast<int>(std::lround(in.osc2CarrierPitch));
+            if (in.osc2CarrierPitch != cachedDsCarrier_ || in.osc2ModPitch != cachedDsMod_ ||
+                partialMode != cachedDsPartial_ || kbtOff != cachedDsKbtOff_) {
+                cachedDsCarrier_ = in.osc2CarrierPitch;
+                cachedDsMod_ = in.osc2ModPitch;
+                cachedDsPartial_ = partialMode;
+                cachedDsKbtOff_ = kbtOff;
                 const int mVal = static_cast<int>(std::lround(in.osc2ModPitch));
-                const double cRatio = partialMode
-                    ? tables::dualSineCarrierPartialRatio(cVal)
-                    : tables::fastExp2(tables::dualSineCarrierSemitones(cVal) / 12.0);
                 const double mRatio = partialMode
                     ? tables::partialRatio(mVal)
                     : tables::fastExp2(tables::dualSineModulatorSemitones(mVal) / 12.0);
-                f2A = in.osc2BaseFreqHz * cRatio * in.osc2PitchModRatio;
-                f2B = in.osc2BaseFreqHz * mRatio * in.osc2PitchModRatio;
+                if (kbtOff) {
+                    cachedDsCRatio_ = tables::osc2FixedHz(in.osc2CarrierPitch, 64.0);
+                    cachedDsMRatio_ = cachedDsCRatio_ * mRatio;
+                } else {
+                    const int cVal = static_cast<int>(std::lround(in.osc2CarrierPitch));
+                    cachedDsCRatio_ = partialMode
+                        ? tables::dualSineCarrierPartialRatio(cVal)
+                        : tables::fastExp2(tables::dualSineCarrierSemitones(cVal) / 12.0);
+                    cachedDsMRatio_ = mRatio;
+                }
             }
-            f2A = std::clamp(f2A, 0.5, sr_ * 0.45);
-            f2B = std::clamp(f2B, 0.5, sr_ * 0.45);
+            const double scale = kbtOff ? in.osc2PitchModRatio : (in.osc2BaseFreqHz * in.osc2PitchModRatio);
+            const double f2A = std::clamp(scale * cachedDsCRatio_, 0.5, sr_ * 0.45);
+            const double f2B = std::clamp(scale * cachedDsMRatio_, 0.5, sr_ * 0.45);
             osc2Phase_ = wrap01(osc2Phase_ + f2A * invSr_);
             osc2BPhase_ = wrap01(osc2BPhase_ + f2B * invSr_);
-            const double s2B = std::sin(tables::TWO_PI * osc2BPhase_);
+            const double s2B = tables::fastSin(tables::TWO_PI * osc2BPhase_);
             if (syncOn) {
                 const double idx2 = tables::dfmIndexRadians(in.osc2FmAmt);
-                return std::sin(tables::TWO_PI * osc2Phase_ + idx2 * s2B);
+                return tables::fastSin(tables::TWO_PI * osc2Phase_ + idx2 * s2B);
             }
             const double lvlB = std::clamp(in.osc2Shape, 0.0, 127.0) / 127.0;
-            const double s2A = std::sin(tables::TWO_PI * osc2Phase_);
+            const double s2A = tables::fastSin(tables::TWO_PI * osc2Phase_);
             return (s2A + lvlB * s2B) / (1.0 + 0.5 * lvlB);
         }
 
@@ -577,7 +580,7 @@ private:
         if (wave == 3) {
             const double beta = 1.45 * shape01;
             const double fb = 0.5 * (osc2SineFb1_ + osc2SineFb2_);
-            const double y = std::sin(tables::TWO_PI * osc2Phase_ + beta * fb);
+            const double y = tables::fastSin(tables::TWO_PI * osc2Phase_ + beta * fb);
             osc2SineFb2_ = osc2SineFb1_;
             osc2SineFb1_ = y;
             return y;
@@ -595,6 +598,12 @@ private:
     double cachedOsc2Fine_ = -1.0e9;
     bool cachedOsc2Partial_ = false;
     double cachedOsc2Ratio_ = 1.0;
+    double cachedDsCarrier_ = -1.0e9;
+    double cachedDsMod_ = -1.0e9;
+    bool cachedDsPartial_ = false;
+    bool cachedDsKbtOff_ = false;
+    double cachedDsCRatio_ = 1.0;
+    double cachedDsMRatio_ = 1.0;
     double cachedSync1Tune_ = -1.0;
     double cachedSync1Ratio_ = 1.0;
     double cachedSync2Tune_ = -1.0;

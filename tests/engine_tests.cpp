@@ -1187,6 +1187,17 @@ int main(int argc, char **argv)
             return 10.0 * std::log10(alP / std::max(sigP, 1e-18));
         };
         CHECK(syncAsrDb(0) < -29.0 && syncAsrDb(1) < -30.0, "Hard-sync r=3.00 aliasing spike detected");
+
+        // Regression: fastFloor / fastSin / fastCos / fastTanh double accuracy
+        double maxSinErr = 0.0, maxTanhErr = 0.0;
+        for (int i = -1000; i <= 1000; ++i) {
+            const double x = i * 0.037;
+            maxSinErr = std::max(maxSinErr, std::abs(tables::fastSin(x) - std::sin(x)));
+            maxTanhErr = std::max(maxTanhErr, std::abs(tables::fastTanh(x * 0.6) - std::tanh(x * 0.6)));
+        }
+        CHECK(maxSinErr < 1e-9 && maxTanhErr < 2e-7, "fastSin/fastTanh accuracy drifted");
+        CHECK(tables::fastFloor(-2.1) == -3.0 && tables::fastFloor(-2.0) == -2.0 && tables::fastFloor(2.9) == 2.0,
+              "fastFloor rounding mismatch");
     }
     benchmarkCpuRtf();
 

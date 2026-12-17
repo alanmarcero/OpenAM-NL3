@@ -478,8 +478,8 @@ public:
                 }
                 const double totalPan = std::clamp(stackPan_ + lfoPan, -1.0, 1.0);
                 const double angle = (totalPan + 1.0) * (tables::PI * 0.25);
-                sumL[sIdx] += dcClean * std::cos(angle);
-                sumR[sIdx] += dcClean * std::sin(angle);
+                sumL[sIdx] += dcClean * tables::fastCos(angle);
+                sumR[sIdx] += dcClean * tables::fastSin(angle);
             }
             idx += step;
         }
