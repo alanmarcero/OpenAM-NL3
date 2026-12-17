@@ -11,12 +11,14 @@
 #include "Nl3Syx.h"
 #include "Nl3Tables.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -1091,6 +1093,58 @@ int main(int argc, char **argv)
         };
         const double f0 = dmFreq(0), f1 = dmFreq(1);
         CHECK(f0 > 200.0 && std::abs(f1 - f0) < 1.0, "DM oscillator pitch doubled under filtBypass=1");
+
+        // Regression: fastExp2 accuracy across [-20, 20]
+        double maxExpRel = 0.0;
+        for (int i = -2000; i <= 2000; ++i) {
+            const double x = i * 0.01;
+            const double ref = std::exp2(x);
+            maxExpRel = std::max(maxExpRel, std::abs(tables::fastExp2(x) - ref) / ref);
+        }
+        CHECK(maxExpRel < 1e-8, "tables::fastExp2 relative error exceeded 1e-8");
+
+        // Regression: Noise3 spectral density stays sample-rate invariant (44.1 vs 96 kHz, 6 kHz LP)
+        auto noise3LpRms = [](double sr) {
+            DualOscillator osc;
+            osc.prepare(sr);
+            osc.reset(42, false);
+            OscModInputs oi;
+            oi.muteOsc1 = true; oi.muteOsc2 = true; oi.oscMix = 127.0; oi.oscMixNoise = 1;
+            const double g = 1.0 - std::exp(-tables::TWO_PI * 6000.0 / sr);
+            double lp = 0.0, acc = 0.0;
+            const int n = static_cast<int>(sr * 0.5);
+            for (int i = 0; i < n; ++i) {
+                lp += g * (osc.process(oi).toFilter - lp);
+                if (i >= n / 4) acc += lp * lp;
+            }
+            return std::sqrt(acc / (n - n / 4));
+        };
+        const double n44 = noise3LpRms(44100.0), n96 = noise3LpRms(96000.0);
+        const double nDiffDb = std::abs(20.0 * std::log10((n96 + 1e-12) / (n44 + 1e-12)));
+        CHECK(nDiffDb < 0.6, "Noise3 band-limited RMS drifted across sample rates");
+
+        // Regression: Filter envelope modulation must take effect on the very first block after reset()
+        auto firstBlockFiltDiff = [](int fenvAmt) {
+            auto eng = std::make_unique<Nl3Engine>();
+            eng->prepare(44100.0);
+            eng->reset();
+            Program prg = Program::soundInit();
+            prg.core[P_OSC1_WAVE] = 0; prg.core[P_OSCMIX] = 0;
+            prg.core[P_FILT_FREQ1] = 10; prg.core[P_FENV_AMT] = fenvAmt;
+            prg.core[P_FENV_ATK] = 0; prg.core[P_FENV_DEC] = 60; prg.core[P_FENV_SUS] = 127;
+            prg.core[P_AENV_ATK] = 0; prg.core[P_AENV_SUS] = 127;
+            eng->loadProgram(prg);
+            eng->noteOn(60, 127);
+            std::array<float, 64> l{}, r{};
+            eng->process(l.data(), r.data(), 64);
+            return l;
+        };
+        const auto fb0 = firstBlockFiltDiff(0);
+        const auto fb1 = firstBlockFiltDiff(127);
+        double maxFb16 = 0.0, maxFb64 = 0.0;
+        for (int i = 0; i < 16; ++i) maxFb16 = std::max(maxFb16, std::abs(double(fb1[i]) - double(fb0[i])));
+        for (int i = 0; i < 64; ++i) maxFb64 = std::max(maxFb64, std::abs(double(fb1[i]) - double(fb0[i])));
+        CHECK(maxFb16 > 1e-4 && maxFb64 > 0.05, "Filter env modulation ignored on first block of new note");
     }
     benchmarkCpuRtf();
 

@@ -5,16 +5,32 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace nl3::tables
 {
 
 inline constexpr double PI = 3.14159265358979323846;
 inline constexpr double TWO_PI = 6.28318530717958647692;
+inline constexpr double LN2 = 0.69314718055994530942;
+
+// IEEE-754 double 2^x (~2.7e-10 max relative error on [-100, 100], exact at integers).
+inline double fastExp2(double x) noexcept
+{
+    x = std::clamp(x, -100.0, 100.0);
+    const double nD = std::floor(x + 0.5);
+    const double u = (x - nD) * LN2;
+    const double poly = 1.0 + u * (1.0 + u * (0.5 + u * (1.0 / 6.0 + u * (1.0 / 24.0
+        + u * (1.0 / 120.0 + u * (1.0 / 720.0 + u * (1.0 / 5040.0 + u * (1.0 / 40320.0))))))));
+    const uint64_t bits = static_cast<uint64_t>(static_cast<int64_t>(nD) + 1023LL) << 52;
+    double scale = 1.0;
+    std::memcpy(&scale, &bits, sizeof(scale));
+    return poly * scale;
+}
 
 inline double midiNoteToHz(double midiNote) noexcept
 {
-    return 440.0 * std::pow(2.0, (midiNote - 69.0) / 12.0);
+    return 440.0 * fastExp2((midiNote - 69.0) / 12.0);
 }
 
 // Clavia fixed-point bucket formula: ((v * N) >> 7) + minVal (verified to single-step boundaries).
@@ -72,8 +88,9 @@ inline double osc2FixedHz(double coarseVal, double fineVal) noexcept
 // Filter cutoff: 12 Hz to 20 kHz across 0..127 (~1.011 semitones/step, matching 12-TET LCD readouts).
 inline double filterCutoffHz(double v) noexcept
 {
-    const double x = std::clamp(v, 0.0, 127.0) / 127.0;
-    return 12.0 * std::pow(20000.0 / 12.0, x);
+    constexpr double LOG2_RANGE = 10.702749879184603; // log2(20000 / 12)
+    const double x = std::clamp(v, 0.0, 127.0) * (LOG2_RANGE / 127.0);
+    return 12.0 * fastExp2(x);
 }
 
 // LFO 1 & 2 exact exponential rate: 9.0 steps/octave from 33.82 s/cyc (v=0) to 523.25 Hz (v=127).

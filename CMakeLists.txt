@@ -141,6 +141,9 @@ if(BUILD_TESTING)
     add_executable(nl3_engine_tests
         tests/engine_tests.cpp dsp/Nl3Params.cpp dsp/Nl3Program.cpp dsp/Nl3Syx.cpp dsp/Nl3Engine.cpp)
     target_include_directories(nl3_engine_tests PRIVATE dsp)
+    if(WIN32)
+        target_link_options(nl3_engine_tests PRIVATE /STACK:16777216)
+    endif()
     add_test(NAME engine_tests COMMAND nl3_engine_tests)
 
     if(OPENAMNL3_SNAPSHOT AND TARGET OpenAMNL3Shot)
