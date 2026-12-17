@@ -296,7 +296,7 @@ private:
                 // Documented Manual pp. 87-88: 6 dB BP is a parametric peaking EQ (passes full spectrum + peak boost)
                 const double bp = svf1_.step(x, g, 1.8 - 1.45 * r).bp;
                 const double boost = 2.6 * r;
-                return std::tanh(x + boost * bp);
+                return tables::fastTanh(x + boost * bp);
             }
             if (slope == 1) {
                 const double norm = 0.65 + 0.35 * k;
@@ -388,7 +388,7 @@ private:
         if (type == 4) {
             // Multi Peak: 3 allpasses with feedback only
             const double fbGain = 0.92 * resPow65(r);
-            const double u = std::tanh(x - fbGain * multiFbState_);
+            const double u = tables::fastTanh(x - fbGain * multiFbState_);
             double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
             y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
             y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
@@ -398,7 +398,7 @@ private:
 
         // Multi Notch: 3 allpasses with feed-forward + feedback (phaser notches + inter-notch peaks)
         const double fbGain = 0.85 * resPow75(r);
-        const double u = std::tanh(x + fbGain * multiFbState_);
+        const double u = tables::fastTanh(x + fbGain * multiFbState_);
         double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
         y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
         y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
