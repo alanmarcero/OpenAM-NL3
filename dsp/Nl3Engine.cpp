@@ -12,9 +12,10 @@ namespace
 
 inline double readDelayHermite(const std::array<double, 8192> &buf, int writePos, double delaySamples) noexcept
 {
-    const double readPos = static_cast<double>(writePos) - delaySamples;
-    const int i0 = static_cast<int>(std::floor(readPos));
-    const double f = readPos - static_cast<double>(i0);
+    // writePos in [0, 8191], delaySamples in [2.0, 8100.0] -> shifted >= 92.0 (always positive).
+    const double shifted = static_cast<double>(writePos + 8192) - delaySamples;
+    const int i0 = static_cast<int>(shifted);
+    const double f = shifted - static_cast<double>(i0);
     const double xm1 = buf[static_cast<size_t>((i0 - 1) & 8191)];
     const double x0 = buf[static_cast<size_t>(i0 & 8191)];
     const double x1 = buf[static_cast<size_t>((i0 + 1) & 8191)];
@@ -31,6 +32,7 @@ inline double readDelayHermite(const std::array<double, 8192> &buf, int writePos
 void Nl3Engine::Nl3EnsembleStage::prepare(double sampleRate) noexcept
 {
     sr = std::max(8000.0, sampleRate);
+    cachedDetune = -1;
     reset();
 }
 
@@ -56,39 +58,50 @@ void Nl3Engine::Nl3EnsembleStage::processSample(double inL, double inR, int detu
     // 5-virtual-voice NL3 Stereo Ensemble: dry anchor + 4 true-stereo allpass-diffused chorus taps.
     // Longer prime delays + allpass dispersion avoid short-delay comb metallic phasing while keeping stack stereo intact.
     // estimate: rates, base delays, and modulation depth curve for smooth chorus-like NL3 stereo ensemble.
-    const double x = std::clamp(detune0127, 0, 127) / 127.0;
-    const double rateScale = 0.65 + 1.45 * x;
-    const double depthMs = 0.45 + 2.85 * (0.35 * x + 0.65 * x * x);
-    const double width = 0.45 + 0.55 * std::pow(x, 0.65);
-    const double msToSamples = sr * 0.001;
-
     static constexpr double BASE_DELAY_MS[4] = {11.3, 17.9, 14.1, 22.7};
     static constexpr double LFO_RATES_HZ[4] = {0.29, 0.47, 0.37, 0.61};
     static constexpr double TAP_PAN[4] = {-1.0, -0.55, 0.55, 1.0};
     static constexpr double TAP_L_MIX[4] = {0.85, 0.75, 0.25, 0.15};
     static constexpr double AP_COEFF = 0.52;
 
+    const int detClamped = std::clamp(detune0127, 0, 127);
+    if (detClamped != cachedDetune) {
+        cachedDetune = detClamped;
+        const double x = detClamped / 127.0;
+        const double rateScale = 0.65 + 1.45 * x;
+        const double depthMs = 0.45 + 2.85 * (0.35 * x + 0.65 * x * x);
+        const double width = 0.45 + 0.55 * std::pow(x, 0.65);
+        const double msToSamples = sr * 0.001;
+        const double invSr = 1.0 / sr;
+        depthSamp = depthMs * msToSamples;
+        for (int t = 0; t < 4; ++t) {
+            phaseInc[t] = (LFO_RATES_HZ[t] * rateScale) * invSr;
+            baseDelaySamp[t] = BASE_DELAY_MS[t] * msToSamples;
+            const double ang = (TAP_PAN[t] * width + 1.0) * (tables::PI * 0.25);
+            // Constant-RMS normalization (0.64^2 + 2 * 0.52^2 ~= 0.95 -> unity loudness match to dry)
+            gainL[t] = 0.52 * std::cos(ang);
+            gainR[t] = 0.52 * std::sin(ang);
+        }
+    }
+
     double sumL = inL * 0.64;
     double sumR = inR * 0.64;
-    const double invSr = 1.0 / sr;
 
     for (int t = 0; t < 4; ++t) {
-        phase[t] += (LFO_RATES_HZ[t] * rateScale) * invSr;
+        phase[t] += phaseInc[t];
         if (phase[t] >= 1.0)
-            phase[t] -= std::floor(phase[t]);
-        const double lfo = std::sin(tables::TWO_PI * phase[t]);
-        const double dSamp = std::clamp((BASE_DELAY_MS[t] + depthMs * lfo) * msToSamples, 2.0, 8100.0);
+            phase[t] -= 1.0;
+        const double lfo = tables::fastSin(tables::TWO_PI * phase[t]);
+        const double dSamp = std::clamp(baseDelaySamp[t] + depthSamp * lfo, 2.0, 8100.0);
         const double dL = readDelayHermite(bufL, writePos, dSamp);
         const double dR = readDelayHermite(bufR, writePos, dSamp);
         const double tap = TAP_L_MIX[t] * dL + (1.0 - TAP_L_MIX[t]) * dR;
         const double diffused = -AP_COEFF * tap + apState[t];
-        apState[t] = tap + AP_COEFF * diffused;
+        const double nextAp = tap + AP_COEFF * diffused;
+        apState[t] = (std::abs(nextAp) < 1e-24) ? 0.0 : nextAp;
 
-        const double pan = TAP_PAN[t] * width;
-        const double ang = (pan + 1.0) * (tables::PI * 0.25);
-        // Constant-RMS normalization (0.64^2 + 2 * 0.52^2 ~= 0.95 -> unity loudness match to dry)
-        sumL += diffused * 0.52 * std::cos(ang);
-        sumR += diffused * 0.52 * std::sin(ang);
+        sumL += diffused * gainL[t];
+        sumR += diffused * gainR[t];
     }
 
     writePos = (writePos + 1) & BUF_MASK;

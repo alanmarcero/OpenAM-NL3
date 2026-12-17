@@ -141,6 +141,12 @@ private:
         double apState[4] = {0.0, 0.0, 0.0, 0.0};
         int writePos = 0;
         double phase[4] = {0.0, 0.27, 0.53, 0.81};
+        double phaseInc[4] = {0.0, 0.0, 0.0, 0.0};
+        double baseDelaySamp[4] = {0.0, 0.0, 0.0, 0.0};
+        double gainL[4] = {0.0, 0.0, 0.0, 0.0};
+        double gainR[4] = {0.0, 0.0, 0.0, 0.0};
+        double depthSamp = 0.0;
+        int cachedDetune = -1;
         double sr = 44100.0;
 
         void prepare(double sampleRate) noexcept;

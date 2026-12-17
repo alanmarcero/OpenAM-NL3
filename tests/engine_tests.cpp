@@ -1198,6 +1198,27 @@ int main(int argc, char **argv)
         CHECK(maxSinErr < 1e-9 && maxTanhErr < 2e-7, "fastSin/fastTanh accuracy drifted");
         CHECK(tables::fastFloor(-2.1) == -3.0 && tables::fastFloor(-2.0) == -2.0 && tables::fastFloor(2.9) == 2.0,
               "fastFloor rounding mismatch");
+
+        // Regression: Nl3EnsembleStage invalidates cached detune/SR coefficients across prepare()
+        Nl3Engine eSw, eFr;
+        auto pr = Program::soundInit();
+        eSw.prepare(44100.0); eSw.loadProgram(pr); eSw.setParam(P_NL3_UNISON, 1); eSw.setParam(P_NL3_UNISON_DETUNE, 73);
+        eSw.noteOn(60, 100);
+        std::vector<float> aL(512), aR(512), bL(512), bR(512);
+        for (int i = 0; i < 4; ++i) eSw.process(aL.data(), aR.data(), 512);
+        eSw.prepare(96000.0); eSw.noteOn(60, 100);
+        eFr.prepare(96000.0); eFr.loadProgram(pr); eFr.setParam(P_NL3_UNISON, 1); eFr.setParam(P_NL3_UNISON_DETUNE, 73);
+        eFr.noteOn(60, 100);
+        float maxSrDiff = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            eSw.process(aL.data(), aR.data(), 512);
+            eFr.process(bL.data(), bR.data(), 512);
+            for (int k = 0; k < 512; ++k) {
+                maxSrDiff = std::max(maxSrDiff, std::abs(aL[k] - bL[k]));
+                maxSrDiff = std::max(maxSrDiff, std::abs(aR[k] - bR[k]));
+            }
+        }
+        CHECK(maxSrDiff == 0.0f, "Nl3EnsembleStage cache mismatch across sample-rate switch");
     }
     benchmarkCpuRtf();
 
