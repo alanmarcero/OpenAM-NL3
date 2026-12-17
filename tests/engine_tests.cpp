@@ -1145,6 +1145,48 @@ int main(int argc, char **argv)
         for (int i = 0; i < 16; ++i) maxFb16 = std::max(maxFb16, std::abs(double(fb1[i]) - double(fb0[i])));
         for (int i = 0; i < 64; ++i) maxFb64 = std::max(maxFb64, std::abs(double(fb1[i]) - double(fb0[i])));
         CHECK(maxFb16 > 1e-4 && maxFb64 > 0.05, "Filter env modulation ignored on first block of new note");
+
+        // Regression: hard sync suppresses dangling pre-BLEP / missing pre-reset post-BLEP at r=3.00
+        auto syncAsrDb = [](int wave) {
+            constexpr int kN = 16384;
+            constexpr double sr = 48000.0;
+            DualOscillator osc; osc.prepare(sr); osc.reset(1, false);
+            OscModInputs oi;
+            oi.osc1FreqHz = 880.0; oi.osc1Wave = wave; oi.osc1Sync = 1;
+            oi.osc1SyncTune = (12.0 * std::log2(3.0)) * (127.0 / 48.0);
+            oi.muteOsc2 = true;
+            for (int i = 0; i < 2048; ++i) osc.process(oi);
+            std::vector<double> re(kN), im(kN, 0.0);
+            for (int i = 0; i < kN; ++i)
+                re[i] = osc.process(oi).toFilter * 0.5 * (1.0 - std::cos(tables::TWO_PI * i / (kN - 1)));
+            for (int i = 1, j = 0; i < kN; ++i) {
+                int bit = kN >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+                if (i < j) std::swap(re[i], re[j]);
+            }
+            for (int len = 2; len <= kN; len <<= 1) {
+                const double ang = -tables::TWO_PI / len, wr = std::cos(ang), wi = std::sin(ang);
+                for (int i = 0; i < kN; i += len) {
+                    double ur = 1.0, ui = 0.0;
+                    for (int j = 0; j < len / 2; ++j) {
+                        const double vr = re[i + j + len / 2] * ur - im[i + j + len / 2] * ui;
+                        const double vi = re[i + j + len / 2] * ui + im[i + j + len / 2] * ur;
+                        re[i + j + len / 2] = re[i + j] - vr; im[i + j + len / 2] = im[i + j] - vi;
+                        re[i + j] += vr; im[i + j] += vi;
+                        const double nr = ur * wr - ui * wi; ui = ur * wi + ui * wr; ur = nr;
+                    }
+                }
+            }
+            double sigP = 0.0, alP = 0.0;
+            for (int k = 1; k < kN / 2; ++k) {
+                const double f = k * sr / kN;
+                if (f < 200.0 || f > 20000.0) continue;
+                const double pwr = re[k] * re[k] + im[k] * im[k];
+                const double near = std::round(f / 880.0) * 880.0;
+                if (near >= 880.0 && std::abs(f - near) < 25.0) sigP += pwr; else alP += pwr;
+            }
+            return 10.0 * std::log10(alP / std::max(sigP, 1e-18));
+        };
+        CHECK(syncAsrDb(0) < -29.0 && syncAsrDb(1) < -30.0, "Hard-sync r=3.00 aliasing spike detected");
     }
     benchmarkCpuRtf();
 
