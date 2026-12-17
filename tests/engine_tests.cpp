@@ -1054,6 +1054,44 @@ int main(int argc, char **argv)
     testNoHangingNotes();
     testUnisonStackAudioQuality();
     testAll256AlanPatchesAndBlockSize(presetsDir);
+    {
+        using namespace nl3;
+        // Regression: Classic 4-pole ladder must not clamp warped g1/g4 at 0.92 (~10.4 kHz @ 44.1 kHz)
+        Nl3Filter flt;
+        flt.prepare(44100.0);
+        FilterInputs fi;
+        fi.filtMode = 0; fi.filt1Type = 4; fi.filt1Slope = 2; fi.freq1Hz = 18000.0; fi.res01 = 0.0;
+        double e = 0.0;
+        int cnt = 0;
+        for (int i = 0; i < 4096; ++i) {
+            const double y = flt.process(0.1 * std::sin(tables::TWO_PI * 15000.0 * i / 44100.0), fi);
+            if (i > 1024) { e += y * y; ++cnt; }
+        }
+        const double gainDb = 20.0 * std::log10(std::sqrt(2.0 * e / cnt) / 0.1 + 1e-12);
+        CHECK(gainDb > -10.0, "Classic ladder fc=18kHz overly attenuated 15kHz at 44.1kHz");
+
+        // Regression: DM oscillator must advance once per sample even when filtBypass=1
+        auto dmFreq = [](int bypass) {
+            DualOscillator osc;
+            osc.prepare(44100.0);
+            osc.reset(1, false);
+            OscModInputs oi;
+            oi.osc1FreqHz = 0.5; oi.osc1Wave = 1; oi.osc1Shape = 0.0; oi.muteOsc2 = true;
+            oi.oscModType = 0; oi.oscModAmt = 64.0; oi.voiceNote = 60.0; oi.oscMix = 0.0; oi.filtBypass = bypass;
+            std::vector<double> sig(8192);
+            for (int i = 0; i < 8192; ++i) {
+                const auto o = osc.process(oi);
+                sig[i] = o.toFilter + o.bypassFilter;
+            }
+            std::vector<double> zc;
+            for (int i = 100; i < 8192; ++i)
+                if (sig[i - 1] <= 0.0 && sig[i] > 0.0)
+                    zc.push_back((i - 1) - sig[i - 1] / (sig[i] - sig[i - 1]));
+            return zc.size() >= 4 ? 44100.0 * (zc.size() - 1) / (zc.back() - zc.front()) : 0.0;
+        };
+        const double f0 = dmFreq(0), f1 = dmFreq(1);
+        CHECK(f0 > 200.0 && std::abs(f1 - f0) < 1.0, "DM oscillator pitch doubled under filtBypass=1");
+    }
     benchmarkCpuRtf();
 
     if (gFailures > 0) {

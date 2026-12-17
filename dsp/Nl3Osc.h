@@ -65,6 +65,7 @@ public:
         sr_ = std::max(8000.0, sampleRate);
         invSr_ = 1.0 / sr_;
         syncedNoiseStepInc_ = 44100.0 * invSr_;
+        noiseSrScale_ = std::sqrt(sr_ / 44100.0);
     }
 
     void reset(uint32_t seedOffset, bool randomizePhase = false) noexcept
@@ -110,6 +111,10 @@ public:
         syncNoise2Val_ = 0.0;
         syncNoise1Clock_ = 0.0;
         syncNoise2Clock_ = 0.0;
+        syncBlep1_ = 0.0;
+        syncBlep2_ = 0.0;
+        syncSkip1_ = false;
+        syncSkip2_ = false;
     }
 
     OscSampleOut process(const OscModInputs &in) noexcept
@@ -143,21 +148,23 @@ public:
         const double mix = std::clamp(in.oscMix, 0.0, 127.0) / 127.0;
         const double mixRight = (in.oscMixNoise != 0) ? nextWhite(rng3_) : osc2Out;
 
-        // Post-mix OscMod modes (0 = DM, 1 = DIST)
+        // Post-mix OscMod modes (0 = DM, 1 = DIST). Advance hidden DM oscillator strictly once per sample.
+        double dmOsc = 0.0;
+        const bool dmOn = (in.oscModType == 0 && effModAmt > 0.0);
+        if (dmOn) {
+            const double dmNote = in.voiceNote + (effModAmt - 64.0);
+            const double dmHz = std::clamp(tables::midiNoteToHz(dmNote), 1.0, sr_ * 0.45);
+            dmPhase_ = wrap01(dmPhase_ + dmHz * invSr_);
+            dmOsc = std::sin(tables::TWO_PI * dmPhase_);
+        }
+        const bool distOn = (in.oscModType == 1 && effModAmt > 0.0);
+        const double distDrive = distOn ? (1.0 + 14.0 * (effModAmt / 127.0) * (effModAmt / 127.0)) : 1.0;
+        const double invTanhDrive = distOn ? (1.0 / std::tanh(distDrive)) : 1.0;
         auto applyPostMixMod = [&](double sig) noexcept -> double {
-            if (in.oscModType == 0 && effModAmt > 0.0) {
-                const double dmNote = in.voiceNote + (effModAmt - 64.0);
-                const double dmHz = std::clamp(tables::midiNoteToHz(dmNote), 1.0, sr_ * 0.45);
-                dmPhase_ = wrap01(dmPhase_ + dmHz * invSr_);
-                const double dmOsc = std::sin(tables::TWO_PI * dmPhase_);
-                // estimate: post-mix RM by hidden sine into fixed-drive soft clipper
+            if (dmOn)
                 return std::tanh(2.4 * (sig * dmOsc)) * 0.85;
-            }
-            if (in.oscModType == 1 && effModAmt > 0.0) {
-                // estimate: soft-clipping overdrive with loudness compensation
-                const double drive = 1.0 + 14.0 * (effModAmt / 127.0) * (effModAmt / 127.0);
-                return std::tanh(drive * sig) / std::tanh(drive);
-            }
+            if (distOn)
+                return std::tanh(distDrive * sig) * invTanhDrive;
             return sig;
         };
 
@@ -234,19 +241,37 @@ private:
         return (h == 0U) ? 0xA5A5A5A5U : h;
     }
 
-    static inline double evalWaveSimple(int wave, double ph, double dt, double shape01) noexcept
+    static inline double evalWaveNaive(int wave, double ph, double shape01) noexcept
+    {
+        if (wave == 0)
+            return 1.0 - 2.0 * ph;
+        if (wave == 1) {
+            const double duty = 0.50 - 0.49 * shape01;
+            return ((ph < duty) ? 1.0 : -1.0) - (2.0 * duty - 1.0);
+        }
+        if (wave == 2) {
+            const double tri = 1.0 - 4.0 * std::abs(ph - 0.5);
+            if (shape01 <= 1e-6)
+                return tri;
+            const double gain = 1.0 + 5.0 * shape01 * shape01;
+            return std::clamp(tri * gain, -1.0, 1.0);
+        }
+        return std::sin(tables::TWO_PI * ph);
+    }
+
+    static inline double evalWaveSimple(int wave, double ph, double dt, double shape01, double dirSign = 1.0) noexcept
     {
         if (wave == 0) {
             // Downward sawtooth matching Manual p. 53 artwork
             const double raw = 1.0 - 2.0 * ph;
-            return raw + polyBlep(ph, dt);
+            return raw + dirSign * polyBlep(ph, dt);
         }
         if (wave == 1) {
             // Pulse width 50% (shape=0) down to 1% (shape=1), DC-compensated
             const double duty = 0.50 - 0.49 * shape01;
             double s = (ph < duty) ? 1.0 : -1.0;
-            s += polyBlep(ph, dt);
-            s -= polyBlep(wrap01(ph - duty), dt);
+            s += dirSign * polyBlep(ph, dt);
+            s -= dirSign * polyBlep(wrap01(ph - duty), dt);
             const double dc = 2.0 * duty - 1.0;
             return s - dc;
         }
@@ -303,7 +328,7 @@ private:
                 }
                 return syncNoise1Val_;
             }
-            const double white = nextWhite(rng1_);
+            const double white = nextWhite(rng1_) * noiseSrScale_;
             const double fc = std::clamp(tables::filterCutoffHz(in.osc1Shape), 20.0, sr_ * 0.46);
             const double g = std::clamp(1.0 - std::exp(-tables::TWO_PI * fc * invSr_), 0.0005, 0.999);
             osc1NoiseLp1_ += g * (white - osc1NoiseLp1_);
@@ -311,24 +336,34 @@ private:
             return osc1NoiseLp2_;
         }
 
-        // Hard Sync (Waves 0..3 with hidden Sync OSC 1)
+        // Hard Sync (Waves 0..3 with hidden Sync OSC 1, 2-point PolyBLEP on slave reset)
         if (syncOn) {
+            const double slaveRatio = std::exp2(tables::syncDetuneSemitones(in.osc1SyncTune) / 12.0);
+            const double slaveDt = std::clamp(f1 * slaveRatio * invSr_, 0.0, 0.45);
+            const double dfmTurn = extDfmRad * (1.0 / tables::TWO_PI);
+            const double evalPh = wrap01(osc1Phase_ + dfmTurn);
+            double out = (syncSkip1_ ? evalWaveNaive(wave, evalPh, 0.0) : evalWaveSimple(wave, evalPh, slaveDt, 0.0)) + syncBlep1_;
+            syncBlep1_ = 0.0;
+            syncSkip1_ = false;
             const double masterDt = std::clamp((f1 + extLfmHz) * invSr_, -0.45, 0.45);
             osc1SyncPhase_ += masterDt;
             const bool resetSlave = (osc1SyncPhase_ >= 1.0 || osc1SyncPhase_ < 0.0);
-            double fracReset = 0.0;
             if (resetSlave) {
-                fracReset = osc1SyncPhase_ >= 1.0 ? (osc1SyncPhase_ - std::floor(osc1SyncPhase_)) : 0.0;
+                const double d = (osc1SyncPhase_ >= 1.0 && masterDt > 1e-12)
+                    ? std::clamp((osc1SyncPhase_ - std::floor(osc1SyncPhase_)) / masterDt, 0.0, 1.0)
+                    : 0.0;
+                const double alpha = 1.0 - d;
+                const double phBefore = wrap01(osc1Phase_ + slaveDt * alpha);
+                const double jump = evalWaveNaive(wave, wrap01(dfmTurn), 0.0) - evalWaveNaive(wave, wrap01(phBefore + dfmTurn), 0.0);
+                out += 0.5 * jump * d * d;
+                syncBlep1_ = -0.5 * jump * alpha * alpha;
+                syncSkip1_ = true;
                 osc1SyncPhase_ = wrap01(osc1SyncPhase_);
-            }
-            const double slaveRatio = std::pow(2.0, tables::syncDetuneSemitones(in.osc1SyncTune) / 12.0);
-            const double slaveDt = std::clamp(f1 * slaveRatio * invSr_, 0.0, 0.45);
-            if (resetSlave)
-                osc1Phase_ = wrap01(fracReset * slaveRatio);
-            if (!resetSlave)
+                osc1Phase_ = wrap01(d * slaveDt);
+            } else {
                 osc1Phase_ = wrap01(osc1Phase_ + slaveDt);
-            const double evalPh = wrap01(osc1Phase_ + extDfmRad * (1.0 / tables::TWO_PI));
-            return evalWaveSimple(wave, evalPh, slaveDt, 0.0);
+            }
+            return out;
         }
 
         // Standard Waves 0..3 (Saw, Pulse, Tri, Sine w/ self-feedback)
@@ -346,7 +381,7 @@ private:
             return y;
         }
         const double evalPh = wrap01(osc1Phase_ + extDfmRad * (1.0 / tables::TWO_PI));
-        return evalWaveSimple(wave, evalPh, std::abs(instDt), shape01);
+        return evalWaveSimple(wave, evalPh, std::abs(instDt), shape01, instDt >= 0.0 ? 1.0 : -1.0);
     }
 
     double renderOsc2(const OscModInputs &in, double f1) noexcept
@@ -399,11 +434,11 @@ private:
             f2 = tables::osc2FixedHz(in.osc2Coarse, in.osc2Fine) * in.osc2PitchModRatio;
         }
         if (!kbtOff) {
-            const double fineRatio = std::pow(2.0, ((in.osc2Fine - 64.0) * (0.5 / 64.0)) / 12.0);
-            const double coarseRatio = partialMode
-                ? tables::partialRatio(static_cast<int>(std::lround(in.osc2Coarse)))
-                : std::pow(2.0, (in.osc2Coarse - 64.0) / 12.0);
-            f2 = in.osc2BaseFreqHz * coarseRatio * fineRatio * in.osc2PitchModRatio;
+            const double fineSemi = (in.osc2Fine - 64.0) * (0.5 / 64.0);
+            const double totalRatio = partialMode
+                ? tables::partialRatio(static_cast<int>(std::lround(in.osc2Coarse))) * std::exp2(fineSemi / 12.0)
+                : std::exp2(((in.osc2Coarse - 64.0) + fineSemi) / 12.0);
+            f2 = in.osc2BaseFreqHz * totalRatio * in.osc2PitchModRatio;
         }
         f2 = std::clamp(f2, 0.5, sr_ * 0.45);
 
@@ -424,7 +459,7 @@ private:
                 }
                 return syncNoise2Val_;
             }
-            const double white = nextWhite(rng2_);
+            const double white = nextWhite(rng2_) * noiseSrScale_;
             const double fc = std::clamp(tables::filterCutoffHz(in.osc2NoiseFreq), 20.0, sr_ * 0.45);
             const double g = std::tan(tables::PI * fc * invSr_);
             const double res01 = std::clamp(in.osc2Shape, 0.0, 127.0) / 127.0;
@@ -448,23 +483,29 @@ private:
             return (1.0 - u) * bp + u * hp;
         }
 
-        // Hard Sync on Osc 2 (Waves 0..3)
+        // Hard Sync on Osc 2 (Waves 0..3, 2-point PolyBLEP on slave reset)
         if (syncOn) {
+            const double slaveRatio = std::exp2(tables::syncDetuneSemitones(in.osc2SyncTune) / 12.0);
+            const double slaveDt = std::clamp(f2 * slaveRatio * invSr_, 0.0, 0.45);
+            double out = (syncSkip2_ ? evalWaveNaive(wave, osc2Phase_, 0.0) : evalWaveSimple(wave, osc2Phase_, slaveDt, 0.0)) + syncBlep2_;
+            syncBlep2_ = 0.0;
+            syncSkip2_ = false;
             const double masterDt = std::clamp(f2 * invSr_, 0.0, 0.45);
             osc2SyncPhase_ += masterDt;
-            const bool resetSlave = (osc2SyncPhase_ >= 1.0);
-            double fracReset = 0.0;
-            if (resetSlave) {
-                fracReset = osc2SyncPhase_ - std::floor(osc2SyncPhase_);
-                osc2SyncPhase_ = fracReset;
-            }
-            const double slaveRatio = std::pow(2.0, tables::syncDetuneSemitones(in.osc2SyncTune) / 12.0);
-            const double slaveDt = std::clamp(f2 * slaveRatio * invSr_, 0.0, 0.45);
-            if (resetSlave)
-                osc2Phase_ = wrap01(fracReset * slaveRatio);
-            if (!resetSlave)
+            if (osc2SyncPhase_ >= 1.0) {
+                const double d = masterDt > 1e-12 ? std::clamp((osc2SyncPhase_ - std::floor(osc2SyncPhase_)) / masterDt, 0.0, 1.0) : 0.0;
+                const double alpha = 1.0 - d;
+                const double phBefore = wrap01(osc2Phase_ + slaveDt * alpha);
+                const double jump = evalWaveNaive(wave, 0.0, 0.0) - evalWaveNaive(wave, phBefore, 0.0);
+                out += 0.5 * jump * d * d;
+                syncBlep2_ = -0.5 * jump * alpha * alpha;
+                syncSkip2_ = true;
+                osc2SyncPhase_ -= std::floor(osc2SyncPhase_);
+                osc2Phase_ = wrap01(d * slaveDt);
+            } else {
                 osc2Phase_ = wrap01(osc2Phase_ + slaveDt);
-            return evalWaveSimple(wave, osc2Phase_, slaveDt, 0.0);
+            }
+            return out;
         }
 
         // Standard Waves 0..3 on Osc 2
@@ -485,6 +526,11 @@ private:
     double sr_ = 44100.0;
     double invSr_ = 1.0 / 44100.0;
     double syncedNoiseStepInc_ = 1.0;
+    double noiseSrScale_ = 1.0;
+    double syncBlep1_ = 0.0;
+    double syncBlep2_ = 0.0;
+    bool syncSkip1_ = false;
+    bool syncSkip2_ = false;
 
     double osc1Phase_ = 0.0;
     double osc1SyncPhase_ = 0.0;
