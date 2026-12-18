@@ -132,6 +132,15 @@ public:
     void drawCornerResizer(juce::Graphics &g, int w, int h, bool isMouseOver, bool isMouseDragging) override;
 };
 
+enum class BloomTint { Red, Green, Amber, Lcd };
+
+// Convolved point-spread bloom, blitted over LEDs, the LCD, and the pitch window.
+void paintLedBloom(juce::Graphics &g, float cx, float cy, float diameterPx, BloomTint tint, float alpha = 1.0f);
+// Top-left satin, edge falloff, and an optional powder-coat brush.
+void shadeSurface(juce::Graphics &g, juce::Rectangle<float> bounds, bool powderBrush = false);
+void drawWoodEndCheek(juce::Graphics &g, juce::Rectangle<float> boundsPx, bool isLeft);
+void paintCapCatchlight(juce::Graphics &g, float cx, float cy, float radiusPx);
+
 // Static faceplate & module artwork helpers (all take mm coordinates)
 void drawChassisBase(juce::Graphics &g);
 void drawTopJackStrip(juce::Graphics &g);
