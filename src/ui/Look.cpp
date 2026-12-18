@@ -2,6 +2,8 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
 #include "Look.h"
 #include "BinaryData.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace nl3ui
@@ -94,6 +96,145 @@ void Look::drawCornerResizer(juce::Graphics &g, int w, int h, bool isMouseOver, 
     }
 }
 
+namespace
+{
+juce::Image makeBloomKernel(juce::Colour tint)
+{
+    constexpr int n = 65;
+    juce::Image src(juce::Image::ARGB, n, n, true);
+    juce::Graphics sg(src);
+    const float c = (n - 1) * 0.5f;
+    sg.setColour(tint);
+    sg.fillEllipse(c - 6.0f, c - 6.0f, 12.0f, 12.0f);
+    sg.setColour(juce::Colours::white);
+    sg.fillEllipse(c - 2.2f, c - 2.2f, 4.4f, 4.4f);
+
+    juce::Image dst(juce::Image::ARGB, n, n, true);
+    juce::ImageConvolutionKernel kernel(31);
+    kernel.createGaussianBlur(8.5f);
+    kernel.applyToImage(dst, src, dst.getBounds());
+    return dst;
+}
+
+const juce::Image &bloomKernel(BloomTint tint)
+{
+    static const std::array<juce::Image, 4> kernels {
+        makeBloomKernel(juce::Colour(0xffff2436)),
+        makeBloomKernel(juce::Colour(0xffb6ea34)),
+        makeBloomKernel(juce::Colour(0xffffb62e)),
+        makeBloomKernel(juce::Colour(0xffc6ee62)),
+    };
+    return kernels[static_cast<size_t>(tint)];
+}
+}
+
+void paintLedBloom(juce::Graphics &g, float cx, float cy, float diameterPx, BloomTint tint, float alpha)
+{
+    if (alpha <= 0.01f || diameterPx <= 1.0f)
+        return;
+    juce::Graphics::ScopedSaveState ss(g);
+    g.setOpacity(std::clamp(alpha, 0.0f, 1.0f));
+    const auto &img = bloomKernel(tint);
+    g.drawImage(img, cx - diameterPx * 0.5f, cy - diameterPx * 0.5f, diameterPx, diameterPx,
+                0.0f, 0.0f, static_cast<float>(img.getWidth()), static_cast<float>(img.getHeight()));
+}
+
+void shadeSurface(juce::Graphics &g, juce::Rectangle<float> bounds, bool powderBrush)
+{
+    if (bounds.isEmpty())
+        return;
+    juce::Graphics::ScopedSaveState ss(g);
+    g.reduceClipRegion(bounds.toNearestInt());
+
+    juce::ColourGradient satin(juce::Colours::white.withAlpha(0.15f), bounds.getX(), bounds.getY(),
+                               juce::Colours::transparentWhite, bounds.getX(),
+                               bounds.getY() + bounds.getHeight() * 0.30f, false);
+    g.setGradientFill(satin);
+    g.fillRect(bounds);
+
+    const float edge = juce::jmin(34.0f, bounds.getWidth() * 0.045f);
+    juce::ColourGradient left(juce::Colours::black.withAlpha(0.30f), bounds.getX(), bounds.getCentreY(),
+                              juce::Colours::transparentBlack, bounds.getX() + edge, bounds.getCentreY(), false);
+    g.setGradientFill(left);
+    g.fillRect(bounds.getX(), bounds.getY(), edge, bounds.getHeight());
+
+    juce::ColourGradient right(juce::Colours::black.withAlpha(0.34f), bounds.getRight(), bounds.getCentreY(),
+                               juce::Colours::transparentBlack, bounds.getRight() - edge, bounds.getCentreY(), false);
+    g.setGradientFill(right);
+    g.fillRect(bounds.getRight() - edge, bounds.getY(), edge, bounds.getHeight());
+
+    juce::ColourGradient bottom(juce::Colours::black.withAlpha(0.28f), bounds.getCentreX(), bounds.getBottom(),
+                                juce::Colours::transparentBlack, bounds.getCentreX(),
+                                bounds.getBottom() - edge * 1.4f, false);
+    g.setGradientFill(bottom);
+    g.fillRect(bounds.getX(), bounds.getBottom() - edge * 1.4f, bounds.getWidth(), edge * 1.4f);
+
+    if (!powderBrush)
+        return;
+
+    juce::Random rng(0xB4054E4Cu);
+    for (int i = 0; i < 110; ++i) {
+        const float y = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+        const float x = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+        const float w = 18.0f + rng.nextFloat() * 70.0f;
+        g.setColour(rng.nextBool() ? juce::Colours::white.withAlpha(0.035f)
+                                   : juce::Colours::black.withAlpha(0.045f));
+        g.drawLine(x, y, x + w, y, 1.0f);
+    }
+}
+
+void drawWoodEndCheek(juce::Graphics &g, juce::Rectangle<float> bounds, bool isLeft)
+{
+    uint32_t outer = 0xFF6A2A1Cu;
+    uint32_t inner = 0xFF2C0E0Au;
+    if (!isLeft) {
+        outer = 0xFF2C0E0Au;
+        inner = 0xFF642418u;
+    }
+    juce::ColourGradient wood(juce::Colour(outer), isLeft ? bounds.getX() : bounds.getRight(), bounds.getY(),
+                              juce::Colour(inner), isLeft ? bounds.getRight() : bounds.getX(), bounds.getY(), false);
+    wood.addColour(0.55, juce::Colour(0xFF4E1A12u));
+    g.setGradientFill(wood);
+    g.fillRect(bounds);
+
+    juce::Graphics::ScopedSaveState ss(g);
+    g.reduceClipRegion(bounds.toNearestInt());
+    juce::Random rng(isLeft ? 0x574F4F11u : 0x574F4F22u);
+    for (int i = 0; i < 48; ++i) {
+        const float gx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+        const float sway = (rng.nextFloat() - 0.5f) * 4.0f;
+        const bool dark = (i % 3) != 0;
+        g.setColour(dark ? juce::Colour(0xFF1E0704u).withAlpha(0.34f)
+                         : juce::Colour(0xFFC56A48u).withAlpha(0.16f));
+        g.drawLine(gx, bounds.getY(), gx + sway, bounds.getBottom(), dark ? 1.35f : 0.85f);
+    }
+    for (int i = 0; i < 36; ++i) {
+        const float px0 = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+        const float py0 = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+        g.setColour(juce::Colour(0xFF1A0604u).withAlpha(0.28f));
+        g.fillEllipse(px0, py0, 1.3f, 2.4f);
+    }
+    juce::ColourGradient sheen(juce::Colours::white.withAlpha(0.10f), bounds.getX(), bounds.getY(),
+                               juce::Colours::black.withAlpha(0.28f), bounds.getX(), bounds.getBottom(), false);
+    g.setGradientFill(sheen);
+    g.fillRect(bounds);
+
+    const float seamX = isLeft ? bounds.getRight() - 2.2f : bounds.getX();
+    g.setColour(juce::Colours::black.withAlpha(0.72f));
+    g.fillRect(seamX, bounds.getY(), 2.2f, bounds.getHeight());
+    const float hiX = isLeft ? bounds.getX() + 1.1f : bounds.getRight() - 2.2f;
+    g.setColour(juce::Colour(0xFFE8A888u).withAlpha(0.28f));
+    g.fillRect(hiX, bounds.getY(), 1.15f, bounds.getHeight());
+}
+
+void paintCapCatchlight(juce::Graphics &g, float cx, float cy, float radiusPx)
+{
+    g.setColour(juce::Colours::white.withAlpha(0.14f));
+    g.fillEllipse(cx - radiusPx * 0.62f, cy - radiusPx * 0.78f, radiusPx * 1.05f, radiusPx * 0.46f);
+    g.setColour(juce::Colours::white.withAlpha(0.48f));
+    g.fillEllipse(cx - radiusPx * 0.46f, cy - radiusPx * 0.62f, radiusPx * 0.36f, radiusPx * 0.16f);
+}
+
 void drawChassisBase(juce::Graphics &g)
 {
     const auto full = rectMm(0.0f, 0.0f, FACE_W_MM, FACE_H_MM);
@@ -116,6 +257,8 @@ void drawChassisBase(juce::Graphics &g)
         g.fillRect(rx, ry, 1.2f, 1.2f);
     }
 
+    shadeSurface(g, full, true);
+
     // Outer chamfered aluminum edge bevel
     g.setColour(juce::Colours::white.withAlpha(0.24f));
     g.drawLine(0.0f, 1.0f, full.getWidth(), 1.0f, 2.0f);
@@ -133,6 +276,7 @@ void drawChassisBase(juce::Graphics &g)
                                       col::moduleGreyLo, topGrey.getX(), topGrey.getBottom(), false);
         g.setGradientFill(greyGrad);
         g.fillRoundedRectangle(topGrey, px(2.6f));
+        shadeSurface(g, topGrey, false);
 
         // Subtle Lexan matte grain inside top grey band
         for (int i = 0; i < 1200; ++i) {
@@ -151,6 +295,7 @@ void drawChassisBase(juce::Graphics &g)
                                        col::slateDeep, topSlate.getX(), topSlate.getBottom(), false);
         g.setGradientFill(slateGrad);
         g.fillRoundedRectangle(topSlate, px(2.6f));
+        shadeSurface(g, topSlate, false);
     }
 
     // Horizontal hardware center fold seam between top and bottom halves (y = 65.5..66.8 mm)
@@ -256,7 +401,7 @@ void drawChassisBase(juce::Graphics &g)
     }
 
     // Corner recessed Phillips chassis screws (subtle hardware grounding)
-    const juce::Point<float> screws[4] = {{2.8f, 5.2f}, {436.2f, 5.2f}, {2.8f, 231.5f}, {436.2f, 231.5f}};
+    const juce::Point<float> screws[4] = {{8.6f, 5.2f}, {430.2f, 5.2f}, {8.6f, 231.5f}, {430.2f, 231.5f}};
     for (const auto &sc : screws) {
         const auto c = pt(sc.x, sc.y);
         const float sr = px(1.65f);
@@ -270,6 +415,10 @@ void drawChassisBase(juce::Graphics &g)
         g.drawLine(c.x - sr * 0.55f, c.y, c.x + sr * 0.55f, c.y, 1.2f);
         g.drawLine(c.x, c.y - sr * 0.55f, c.x, c.y + sr * 0.55f, 1.2f);
     }
+
+    const float cheek = px(4.4f);
+    drawWoodEndCheek(g, {0.0f, 0.0f, cheek, full.getHeight()}, true);
+    drawWoodEndCheek(g, {full.getWidth() - cheek, 0.0f, cheek, full.getHeight()}, false);
 }
 
 void drawTopJackStrip(juce::Graphics &g)
@@ -311,11 +460,14 @@ void drawWordmark(juce::Graphics &g)
     g.setColour(col::inkWhite.withAlpha(0.55f));
     g.drawLine(px(361.5f), px(29.8f), px(429.5f), px(29.8f), 1.4f);
 
-    // Crisp silkscreen off-white subtitle directly on red chassis for effortless legibility
-    g.setColour(col::inkWhite.withAlpha(0.94f));
-    g.setFont(makeFont(Face::jostSemi, px(2.95f), 0.13f));
-    g.drawText("ADVANCED SUBTRACTIVE SYNTH", zone.withY(px(31.2f)).withHeight(px(5.2f)),
-               juce::Justification::centred, false);
+    const auto pill = rectMm(361.0f, 31.4f, 70.0f, 6.6f);
+    g.setColour(juce::Colour(0xff140c0e).withAlpha(0.46f));
+    g.fillRoundedRectangle(pill, px(1.15f));
+    g.setColour(col::inkWhite.withAlpha(0.72f));
+    g.drawRoundedRectangle(pill.reduced(0.6f), px(1.15f), 1.05f);
+    g.setColour(col::inkWhite.withAlpha(0.96f));
+    g.setFont(makeFont(Face::jostMed, px(2.15f), 0.11f));
+    g.drawText("ADVANCED SUBTRACTIVE SYNTH", pill, juce::Justification::centred, false);
 }
 
 void drawModuleFrame(juce::Graphics &g, juce::Rectangle<float> mmBounds, const juce::String &title,
@@ -325,11 +477,19 @@ void drawModuleFrame(juce::Graphics &g, juce::Rectangle<float> mmBounds, const j
     const float rad = px(3.0f);
     const float strokeW = px(0.82f);
 
+    g.setColour(juce::Colours::black.withAlpha(0.34f));
+    g.fillRoundedRectangle(r.translated(0.0f, px(0.7f)), rad);
+
     if (fillGrey) {
         juce::ColourGradient fill(col::moduleGreyHi, r.getX(), r.getY(),
                                   col::moduleGreyLo, r.getX(), r.getBottom(), false);
         g.setGradientFill(fill);
         g.fillRoundedRectangle(r, rad);
+        shadeSurface(g, r, false);
+        g.setColour(juce::Colours::white.withAlpha(0.16f));
+        g.drawLine(r.getX() + rad, r.getY() + 1.5f, r.getRight() - rad, r.getY() + 1.5f, 1.15f);
+        g.setColour(juce::Colours::black.withAlpha(0.30f));
+        g.drawLine(r.getX() + rad, r.getBottom() - 1.6f, r.getRight() - rad, r.getBottom() - 1.6f, 1.45f);
     }
 
     // Ochre-gold rounded frame outline

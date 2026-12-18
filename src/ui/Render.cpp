@@ -296,19 +296,14 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
 
         const juce::Colour body = useGreen ? col::ledGreen : col::ledRed;
         const juce::Colour core = useGreen ? col::ledGreenCore : col::ledRedCore;
-        const juce::Colour glow = useGreen ? col::ledGreenGlow : col::ledRedGlow;
 
         const float rMid = 0.5f * (rLedIn + rLedOut);
         const float lx = c.x + sn * rMid;
         const float ly = c.y + cs * rMid;
 
         if (bright > 0.4f) {
-            // Soft outer LED halo
-            const float glowR = px(bright > 0.8f ? 2.7f : 2.1f);
-            juce::ColourGradient halo(glow.withAlpha(0.42f * bright), lx, ly,
-                                      glow.withAlpha(0.0f), lx + glowR, ly, true);
-            g.setGradientFill(halo);
-            g.fillEllipse(lx - glowR, ly - glowR, glowR * 2.0f, glowR * 2.0f);
+            const float glowD = px(bright > 0.8f ? 5.4f : 4.2f);
+            paintLedBloom(g, lx, ly, glowD, useGreen ? BloomTint::Green : BloomTint::Red, 0.92f * bright);
         }
 
         g.setColour(body.withAlpha(bright));
@@ -366,6 +361,7 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
                                col::knobBevel.withAlpha(0.35f), c.x + rTop, c.y + rTop, false);
     g.setGradientFill(rimHi);
     g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, 1.15f);
+    paintCapCatchlight(g, c.x, c.y, rTop);
 
     // Inner subtle matte grip dish
     const float rDish = rTop * 0.68f;
@@ -432,6 +428,7 @@ void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float no
                                juce::Colour(0xff15171c), c.x + rTop, c.y + rTop, false);
     g.setGradientFill(tGrad);
     g.fillEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f);
+    paintCapCatchlight(g, c.x, c.y, rTop);
 
     g.setColour(locked ? col::amber : (hovered ? col::inkWhite.withAlpha(0.75f) : col::knobBevel));
     g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, locked ? 1.5f : 1.0f);
@@ -464,6 +461,7 @@ void drawRotaryDial(juce::Graphics &g, juce::Point<float> centerMm, float angleR
                                   juce::Colour(0xff171a20), c.x + rTop, c.y + rTop, false);
     g.setGradientFill(faceGrad);
     g.fillEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f);
+    paintCapCatchlight(g, c.x, c.y, rTop);
 
     g.setColour(hovered ? col::amber.withAlpha(0.75f) : col::knobBevel.withAlpha(0.7f));
     g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, 1.2f);
@@ -522,11 +520,7 @@ void draw2x3ArrowWindow(juce::Graphics &g, juce::Point<float> centerMm, int acti
             continue;
         }
         const float alpha = dimMuted ? 0.35f : 1.0f;
-        const float glowR = px(2.6f);
-        juce::ColourGradient halo(col::ledGreenGlow.withAlpha(0.45f * alpha), p.x, p.y,
-                                  col::ledGreenGlow.withAlpha(0.0f), p.x + glowR, p.y, true);
-        g.setGradientFill(halo);
-        g.fillEllipse(p.x - glowR, p.y - glowR, glowR * 2.0f, glowR * 2.0f);
+        paintLedBloom(g, p.x, p.y, px(4.6f), BloomTint::Green, 0.9f * alpha);
 
         g.setColour(col::ledGreen.withAlpha(alpha));
         g.fillPath(tri);
@@ -558,13 +552,8 @@ void drawCircularLed(juce::Graphics &g, juce::Point<float> centerMm, bool isGree
 
     const juce::Colour body = isGreen ? col::ledGreen : col::ledRed;
     const juce::Colour core = isGreen ? col::ledGreenCore : col::ledRedCore;
-    const juce::Colour glow = isGreen ? col::ledGreenGlow : col::ledRedGlow;
 
-    const float rGlow = px(3.4f);
-    juce::ColourGradient halo(glow.withAlpha(0.45f * lvl), c.x, c.y,
-                              glow.withAlpha(0.0f), c.x + rGlow, c.y, true);
-    g.setGradientFill(halo);
-    g.fillEllipse(c.x - rGlow, c.y - rGlow, rGlow * 2.0f, rGlow * 2.0f);
+    paintLedBloom(g, c.x, c.y, px(5.0f), isGreen ? BloomTint::Green : BloomTint::Red, 0.5f + 0.5f * lvl);
 
     g.setColour(body.withAlpha(0.3f + 0.7f * lvl));
     g.fillEllipse(c.x - rLens, c.y - rLens, rLens * 2.0f, rLens * 2.0f);
@@ -621,6 +610,15 @@ void drawSculptedButton(juce::Graphics &g, juce::Point<float> centerMm, ButtonSt
     juce::ColourGradient grad(top, cap.getX(), cap.getY(), base.darker(0.18f), cap.getX(), cap.getBottom(), false);
     g.setGradientFill(grad);
     g.fillRoundedRectangle(cap, rad);
+    {
+        juce::Graphics::ScopedSaveState capSheen(g);
+        juce::Path capClip;
+        capClip.addRoundedRectangle(cap, rad);
+        g.reduceClipRegion(capClip);
+        g.setColour(juce::Colours::white.withAlpha(style == ButtonStyle::LightGreyV ? 0.38f : 0.18f));
+        g.fillEllipse(cap.getX() + cap.getWidth() * 0.12f, cap.getY() - cap.getHeight() * 0.2f,
+                      cap.getWidth() * 0.76f, cap.getHeight() * 0.62f);
+    }
 
     // Subtle specular stadium crown highlight
     g.setColour(juce::Colours::white.withAlpha(style == ButtonStyle::LightGreyV ? 0.55f : 0.22f));
@@ -648,6 +646,8 @@ void drawGreenLcd(juce::Graphics &g, juce::Rectangle<float> bezelMm,
     // Drop shadow behind red beveled LCD bezel
     g.setColour(juce::Colours::black.withAlpha(0.55f));
     g.fillRoundedRectangle(outer.translated(px(0.4f), px(0.65f)), rad);
+
+    paintLedBloom(g, outer.getCentreX(), outer.getCentreY(), outer.getWidth() * 0.92f, BloomTint::Lcd, 0.32f);
 
     // Mitered red LCD bevel frame
     juce::ColourGradient redFrame(col::chassisRedHi, outer.getX(), outer.getY(),
@@ -730,6 +730,7 @@ void drawGreenLcd(juce::Graphics &g, juce::Rectangle<float> bezelMm,
 void drawPitch7Seg(juce::Graphics &g, juce::Rectangle<float> winMm, const juce::String &text)
 {
     const auto r = rectMm(winMm.getX(), winMm.getY(), winMm.getWidth(), winMm.getHeight());
+    paintLedBloom(g, r.getCentreX(), r.getCentreY(), r.getWidth() * 1.12f, BloomTint::Red, 0.4f);
     g.setColour(juce::Colour(0xff0a0507));
     g.fillRoundedRectangle(r.expanded(px(0.45f)), px(1.0f));
     g.setColour(col::segBg);
