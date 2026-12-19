@@ -47,7 +47,6 @@ public:
             s = 0.0;
         for (auto &ap : ap_)
             ap.reset();
-        multiFbState_ = 0.0;
     }
 
     double process(double x, const FilterInputs &in) noexcept
@@ -135,18 +134,22 @@ private:
             cachedQ = -1.0;
         }
 
-        double step(double x, double w0, double q) noexcept
+        void prepareCoeffs(double w0, double q) noexcept
         {
-            if (w0 != cachedW0 || q != cachedQ) {
-                cachedW0 = w0;
-                cachedQ = q;
-                const double sn = std::sin(w0);
-                const double cs = std::cos(w0);
-                const double alpha = sn / (2.0 * q);
-                const double invA0 = 1.0 / (1.0 + alpha);
-                b0 = (1.0 - alpha) * invA0;
-                b1 = (-2.0 * cs) * invA0;
-            }
+            if (w0 == cachedW0 && q == cachedQ)
+                return;
+            cachedW0 = w0;
+            cachedQ = q;
+            const double sn = std::sin(w0);
+            const double cs = std::cos(w0);
+            const double alpha = sn / (2.0 * q);
+            const double invA0 = 1.0 / (1.0 + alpha);
+            b0 = (1.0 - alpha) * invA0;
+            b1 = (-2.0 * cs) * invA0;
+        }
+
+        double step(double x) noexcept
+        {
             const double y = b0 * x + z1;
             z1 = flushDn(b1 * x - b1 * y + z2);
             z2 = flushDn(x - b0 * y);
@@ -155,6 +158,18 @@ private:
     };
 
     static inline double flushDn(double x) noexcept { return std::abs(x) < 1e-30 ? 0.0 : x; }
+
+    // C1 soft limiter: exact unity inside [-1.5, 1.5], asymptotically bounded to (-4.0, 4.0).
+    static inline double softLimit(double v) noexcept
+    {
+        constexpr double THRESH = 1.5;
+        constexpr double HEADROOM = 2.5;
+        const double a = std::abs(v);
+        if (a <= THRESH)
+            return v;
+        const double sat = THRESH + HEADROOM * tables::fastTanh((a - THRESH) * (1.0 / HEADROOM));
+        return v > 0.0 ? sat : -sat;
+    }
 
     static inline double fastTan(double x) noexcept
     {
@@ -362,8 +377,9 @@ private:
             }
             // 2: HP-LP Series (F1 > F2 attenuates toward silence per Manual p. 93)
             if (type == 2) {
-                const double hp = svf1_.step(x, g1, k).hp;
-                return svf2_.step(hp, g2, k).lp;
+                const double k2 = 2.0 - 1.75 * resPow75(r);
+                const double hp = softLimit(svf1_.step(x, g1, k2).hp);
+                return softLimit(svf2_.step(hp, g2, k2).lp);
             }
             // 3: BP-BP Parallel
             const double norm = 0.65 + 0.35 * k;
@@ -385,25 +401,30 @@ private:
         const double fc = std::clamp(f1 * spread, 18.0, maxFreq_ * 0.92);
         const double apQ = 0.75 + 1.45 * r;
 
+        ap_[0].prepareCoeffs(tables::TWO_PI * fa * invSr_, apQ);
+        ap_[1].prepareCoeffs(tables::TWO_PI * fb * invSr_, apQ);
+        ap_[2].prepareCoeffs(tables::TWO_PI * fc * invSr_, apQ);
+        // Zero-delay solve through the 3 cascaded allpass sections: y = G * u + S.
+        const double G = ap_[0].b0 * ap_[1].b0 * ap_[2].b0;
+        const double S = ap_[2].b0 * (ap_[1].b0 * ap_[0].z1 + ap_[1].z1) + ap_[2].z1;
+
         if (type == 4) {
-            // Multi Peak: 3 allpasses with feedback only
+            // Multi Peak: 3 allpasses with zero-delay negative feedback
             const double fbGain = 0.92 * resPow65(r);
-            const double u = tables::fastTanh(x - fbGain * multiFbState_);
-            double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
-            y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
-            y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
-            multiFbState_ = flushDn(y);
+            const double u = softLimit((x - fbGain * S) / (1.0 + fbGain * G));
+            double y = ap_[0].step(u);
+            y = ap_[1].step(y);
+            ap_[2].step(y);
             return u * (1.0 - 0.45 * fbGain);
         }
 
-        // Multi Notch: 3 allpasses with feed-forward + feedback (phaser notches + inter-notch peaks)
+        // Multi Notch: 3 allpasses with zero-delay feed-forward + feedback (deep notches at all resonances)
         const double fbGain = 0.85 * resPow75(r);
-        const double u = tables::fastTanh(x + fbGain * multiFbState_);
-        double y = ap_[0].step(u, tables::TWO_PI * fa * invSr_, apQ);
-        y = ap_[1].step(y, tables::TWO_PI * fb * invSr_, apQ);
-        y = ap_[2].step(y, tables::TWO_PI * fc * invSr_, apQ);
-        multiFbState_ = flushDn(y);
-        return 0.5 * (x + y);
+        const double u = softLimit((x + fbGain * S) / (1.0 - fbGain * G));
+        double y = ap_[0].step(u);
+        y = ap_[1].step(y);
+        y = ap_[2].step(y);
+        return 0.5 * (u + y);
     }
 
     double sr_ = 44100.0;
@@ -432,7 +453,6 @@ private:
     double onePoleState_ = 0.0;
     double ladder_[4] = {};
     Allpass2 ap_[3];
-    double multiFbState_ = 0.0;
 };
 
 } // namespace nl3

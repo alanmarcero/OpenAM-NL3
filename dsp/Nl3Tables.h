@@ -97,26 +97,34 @@ inline double dualSineCarrierPartialRatio(int v) noexcept
 // Osc 2 Dual Sine Modulator in Semitone mode: -19..+99 semitones (N=119).
 inline int dualSineModulatorSemitones(int v) noexcept { return bucketQuantize(v, 119, -19); }
 
-// Standard Osc 2 Coarse and Dual Sine Modulator Partial display value (-16..+94, 0.5 steps in [-9.5, +9.5]).
-// Negative partials are subharmonics (f / |p|); index 25 = 1.0 unison; index 43 = 10.0; index 127 = 94.0.
-inline double partialDisplayValue(int v) noexcept
+// Standard Osc 2 Coarse and Dual Sine Modulator Partial ratio (OS v1.20 piecewise dyadic subharmonics).
+// Subharmonics step by +1/256 (v=2..5), +1/128 (6..11), +1/64 (12..19), +1/16 (20..23), +1/4 (24..25);
+// index 25 = 1.0 unison, 0.5 steps in [1.0, 9.5], index 43 = 10.0, index 127 = 94.0.
+inline double partialRatio(int v) noexcept
 {
     const int c = std::clamp(v, 0, 127);
     if (c <= 1)
-        return -16.0;
-    if (c <= 7)
-        return -static_cast<double>(17 - c);
-    if (c <= 24)
-        return -(9.5 - 0.5 * static_cast<double>(c - 8));
+        return 1.0 / 16.0;
+    if (c <= 5)
+        return static_cast<double>(16 + (c - 1)) / 256.0;
+    if (c <= 11)
+        return static_cast<double>(10 + (c - 5)) / 128.0;
+    if (c <= 19)
+        return static_cast<double>(8 + (c - 11)) / 64.0;
+    if (c <= 23)
+        return static_cast<double>(4 + (c - 19)) / 16.0;
+    if (c <= 25)
+        return static_cast<double>(2 + (c - 23)) / 4.0;
     if (c <= 42)
         return 1.0 + 0.5 * static_cast<double>(c - 25);
     return 10.0 + static_cast<double>(c - 43);
 }
 
-inline double partialRatio(int v) noexcept
+inline double partialDisplayValue(int v) noexcept
 {
-    const double p = partialDisplayValue(v);
-    return p < 0.0 ? (1.0 / (-p)) : p;
+    const int c = std::clamp(v, 0, 127);
+    const double r = partialRatio(c);
+    return (c < 25) ? (-1.0 / r) : r;
 }
 
 // Osc 2 KBT Off fixed frequency: MIDI notes 1..127 (8.662 Hz to 12543.85 Hz).
@@ -127,12 +135,10 @@ inline double osc2FixedHz(double coarseVal, double fineVal) noexcept
     return midiNoteToHz(note + fineSt);
 }
 
-// Filter cutoff: 12 Hz to 20 kHz across 0..127 (~1.011 semitones/step, matching 12-TET LCD readouts).
+// Filter cutoff: OS v1.20 exact 1.0 semitone/step exponential law over MIDI 8..135 (~12.98 Hz to 19.91 kHz).
 inline double filterCutoffHz(double v) noexcept
 {
-    constexpr double LOG2_RANGE = 10.702749879184603; // log2(20000 / 12)
-    const double x = std::clamp(v, 0.0, 127.0) * (LOG2_RANGE / 127.0);
-    return 12.0 * fastExp2(x);
+    return 439.92 * fastExp2((std::clamp(v, 0.0, 127.0) - 61.0) / 12.0);
 }
 
 // LFO 1 & 2 exact exponential rate: 9.0 steps/octave from 33.82 s/cyc (v=0) to 523.25 Hz (v=127).
@@ -172,15 +178,14 @@ inline double arpFreeBpm(int raw) noexcept { return 30.0 + (std::clamp(raw, 0, 1
 // Global Vibrato rate: 4.00 to 8.00 Hz across 0..127 (v=64 -> 6.00 Hz).
 inline double vibratoRateHz(int raw) noexcept { return 4.0 + (std::clamp(raw, 0, 127) / 128.0) * 4.0; }
 
-// Envelope time curve: 0.5 ms to 45 s via piecewise log-linear fit through the 8 printed panel ticks.
-// estimate: exact 128-entry hardware LUT unpublished; matches 0, 5m, 50m, 0.3s, 1.5s, 5s, 15s, 45s and 48.6 ms @ v=36.
+// Envelope time curve: exact OS v1.20 degree-8 shifted power law from 0.5 ms (v=0) to 45 s (v=127).
 inline double envTimeSeconds(double v) noexcept
 {
-    static constexpr double TICKS[8] = {0.0005, 0.005, 0.050, 0.300, 1.500, 5.000, 15.000, 45.000};
-    const double scaled = (std::clamp(v, 0.0, 127.0) / 127.0) * 7.0;
-    const int idx = std::min(6, static_cast<int>(scaled));
-    const double frac = scaled - static_cast<double>(idx);
-    return TICKS[idx] * std::pow(TICKS[idx + 1] / TICKS[idx], frac);
+    constexpr double R_MINUS_1 = 3.1617914502878168; // 90000^(1/8) - 1
+    const double u = 1.0 + R_MINUS_1 * (std::clamp(v, 0.0, 127.0) * (1.0 / 127.0));
+    const double u2 = u * u;
+    const double u4 = u2 * u2;
+    return 0.0005 * u4 * u4;
 }
 
 // LFO and Mod Env pitch depth in semitones: amt=58 -> 12.03 st (verified 1-octave anchor across 9 patches).
