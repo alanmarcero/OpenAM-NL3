@@ -434,7 +434,7 @@ public:
 
                 if (needFiltUpdate || filt1Mod != 0.0 || filt2Mod != 0.0) {
                     const double fEnvContrib = fEnvInv ? (fEnvAmtCached_ * (1.0 - filtEnvVal)) : (fEnvAmtCached_ * filtEnvVal);
-                    const double kbtOffset = kbtOn ? ((commonNote - 36.0) * (127.0 / 128.43)) : 0.0;
+                    const double kbtOffset = kbtOn ? (commonNote - 36.0) : 0.0;
                     const double effF1 = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + kbtOffset + fEnvContrib + filt1Mod, 0.0, 127.0);
                     curBaseF1Hz = tables::filterCutoffHz(effF1);
                     if (f2EnvOn || filt2Mod != 0.0) {
@@ -605,7 +605,7 @@ private:
         oi.muteOscMod = (ctx.muteMask & MUTE_OSCMOD) != 0;
         cachedOscIn_ = oi;
 
-        const double kbtOffset = (p.core[P_FILT1_KBT] != 0) ? ((commonNote - 36.0) * (127.0 / 128.43)) : 0.0;
+        const double kbtOffset = (p.core[P_FILT1_KBT] != 0) ? (commonNote - 36.0) : 0.0;
         const double effF1 = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + kbtOffset, 0.0, 127.0);
         baseF2ParamCached_ = ctx.isDistLp ? static_cast<double>(p.core[P_FILT_FREQ2]) : morphCached_.slotVal[MS_FILT_FREQ2];
         cachedBaseF1Hz_ = tables::filterCutoffHz(effF1);

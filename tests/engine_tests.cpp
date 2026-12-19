@@ -387,8 +387,8 @@ void testModulationAndMorphPolarities()
     linEnv.trigger(false);
     expEnv.trigger(false);
     double linMid = 0.0, expMid = 0.0;
-    for (int i = 0; i < 1150; ++i) {
-        linMid = linEnv.stepAdsr(54, 64, 127, 20, false); // ~287 ms attack -> halfway (~144 ms = 1150 @ 8 kHz)
+    for (int i = 0; i < 1825; ++i) {
+        linMid = linEnv.stepAdsr(54, 64, 127, 20, false); // ~456.25 ms attack -> halfway (~228.12 ms = 1825 @ 8 kHz)
         expMid = expEnv.stepAdsr(54, 64, 127, 20, true);
     }
     CHECK(linMid > 0.45 && expMid < linMid * 0.55,
@@ -1219,6 +1219,176 @@ int main(int argc, char **argv)
             }
         }
         CHECK(maxSrDiff == 0.0f, "Nl3EnsembleStage cache mismatch across sample-rate switch");
+
+        // NL3-001: OS v1.20 piecewise dyadic partialRatio() knots, midpoints, and Dual Sine FM modulator ratio
+        struct PartialExpect { int idx; double ratio; };
+        const PartialExpect partialChecks[] = {
+            {0, 1.0 / 16.0}, {1, 1.0 / 16.0}, {2, 17.0 / 256.0}, {5, 20.0 / 256.0},
+            {7, 12.0 / 128.0}, {11, 16.0 / 128.0}, {15, 12.0 / 64.0}, {19, 16.0 / 64.0},
+            {21, 6.0 / 16.0}, {23, 8.0 / 16.0}, {24, 3.0 / 4.0}, {25, 1.0},
+            {43, 10.0}, {127, 94.0}
+        };
+        for (const auto &pc : partialChecks) {
+            const double r = tables::partialRatio(pc.idx);
+            CHECK(std::abs(r - pc.ratio) < 1e-12, "partialRatio mismatch at index " + std::to_string(pc.idx));
+            const double disp = tables::partialDisplayValue(pc.idx);
+            const double expDisp = (pc.idx < 25) ? (-1.0 / pc.ratio) : pc.ratio;
+            CHECK(std::abs(disp - expDisp) < 1e-12, "partialDisplayValue mismatch at index " + std::to_string(pc.idx));
+        }
+        auto checkOsc2DsModRatio = [](int modVal, double expectedRatio) {
+            constexpr double sr = 48000.0;
+            constexpr int n = 8192;
+            DualOscillator osc;
+            osc.prepare(sr);
+            osc.reset(1, false);
+            OscModInputs oi;
+            oi.muteOsc1 = true;
+            oi.oscMix = 127.0;
+            oi.osc2Wave = 5;       // Dual Sine
+            oi.osc2Sync = 0;       // Additive: carrier + modulator
+            oi.osc2Shape = 127.0;  // Modulator audible at full level
+            oi.osc2Partial = 1;
+            oi.osc2BaseFreqHz = 800.0;
+            oi.osc2CarrierPitch = 26.0; // bucketQuantize(26, 10, 0) = 2 -> 2.0x = 1600 Hz
+            oi.osc2ModPitch = static_cast<double>(modVal);
+            std::vector<double> buf(n);
+            for (int i = 0; i < n; ++i)
+                buf[static_cast<size_t>(i)] = osc.process(oi).toFilter;
+            const double expectedModHz = 800.0 * expectedRatio;
+            const double magAtMod = computeDftMag(buf, sr, expectedModHz);
+            const double magAtOld = computeDftMag(buf, sr, 800.0 * (expectedRatio == 0.1875 ? (1.0 / 6.0) : (2.0 / 3.0)));
+            CHECK(magAtMod > 0.3 && magAtMod > magAtOld * 3.0,
+                  "Osc 2 Dual Sine FM modulator ratio mismatch at v=" + std::to_string(modVal));
+        };
+        checkOsc2DsModRatio(15, 0.1875);
+        checkOsc2DsModRatio(24, 0.75);
+
+        // NL3-002: OS v1.20 exact degree-8 envelope time law
+        struct EnvExpect { double v; double sec; };
+        const EnvExpect envChecks[] = {
+            {0.0, 0.0005}, {18.0, 0.009670}, {27.0, 0.030567}, {36.0, 0.083588},
+            {54.0, 0.456247}, {64.0, 1.022941}, {96.0, 8.721347}, {127.0, 45.0}
+        };
+        for (const auto &ec : envChecks) {
+            CHECK(std::abs(tables::envTimeSeconds(ec.v) - ec.sec) < 2e-6,
+                  "envTimeSeconds mismatch at v=" + std::to_string(static_cast<int>(ec.v)));
+        }
+
+        // NL3-003: OS v1.20 filterCutoffHz() 1 semitone/step (MIDI 8..135) and exact 1:1 KBT across 4 octaves
+        CHECK(std::abs(tables::filterCutoffHz(0.0) - 12.976) < 0.02, "filterCutoffHz(0) mismatch");
+        CHECK(std::abs(tables::filterCutoffHz(64.0) - 523.156) < 0.05, "filterCutoffHz(64) mismatch");
+        CHECK(std::abs(tables::filterCutoffHz(127.0) - 19908.5) < 1.0, "filterCutoffHz(127) mismatch");
+        for (int v = 0; v <= 115; v += 12) {
+            const double ratio = tables::filterCutoffHz(static_cast<double>(v + 12)) / tables::filterCutoffHz(static_cast<double>(v));
+            CHECK(std::abs(ratio - 2.0) < 1e-6, "filterCutoffHz octave ratio drifted from 2.0");
+        }
+        {
+            // Verify 1:1 KBT tracking in Nl3Voice across 4 octaves (MIDI 36 -> 60 -> 84) via deterministic sine probe
+            auto voiceGainAtNote = [](int midiNote, int filtFreq1, int probeMidi) {
+                constexpr double sr = 48000.0;
+                constexpr int n = 4096;
+                Program vp = Program::soundInit();
+                vp.core[P_OSC2_WAVE] = 3; // Pure sine
+                vp.core[P_OSC2_KBT_OFF] = 1;
+                vp.core[P_OSC2_COARSE] = probeMidi;
+                vp.core[P_OSCMIX] = 127;
+                vp.core[P_FILT_MODE] = 0;
+                vp.core[P_FILT1_TYPE] = 0;
+                vp.core[P_FILT1_SLOPE] = 1; // 12 dB LP
+                vp.core[P_FILT_FREQ1] = filtFreq1;
+                vp.core[P_FILT_RES] = 120;
+                vp.core[P_FILT1_KBT] = 1;
+                vp.core[P_AENV_ATK] = 0;
+                vp.core[P_AENV_SUS] = 127;
+                VoiceRenderContext ctx;
+                ctx.highQuality2x = false;
+                for (int s = 0; s < N_MORPH_SLOTS; ++s)
+                    ctx.morphTarget[s] = resolveActiveMorphTarget(s, 0, 0, 3, 0, 0, 0);
+                std::vector<double> zeros(n, 0.0), sumL(n, 0.0), sumR(n, 0.0);
+                Nl3Voice voice;
+                voice.prepare(sr);
+                voice.startNote(0, midiNote, midiNote, 127, static_cast<double>(midiNote), 0.0, 0.0, 1.0, 7U, false, false, nullptr, vp, 1ULL);
+                voice.processChunk(vp, ctx, zeros.data(), zeros.data(), zeros.data(), 0.0, sumL.data(), sumR.data(), n);
+                double e = 0.0;
+                for (int i = n / 2; i < n; ++i)
+                    e += sumL[static_cast<size_t>(i)] * sumL[static_cast<size_t>(i)];
+                return std::sqrt(e / static_cast<double>(n / 2));
+            };
+            for (const int note : {36, 60, 84}) {
+                const int expectedProbe = 8 + 48 + (note - 36);
+                const double gAt = voiceGainAtNote(note, 48, expectedProbe);
+                const double gLo = voiceGainAtNote(note, 48, expectedProbe - 2);
+                const double gHi = voiceGainAtNote(note, 48, expectedProbe + 2);
+                CHECK(gAt > gLo * 1.5 && gAt > gHi * 1.5,
+                      "KBT resonant peak misaligned at MIDI " + std::to_string(note)
+                          + " (lo=" + std::to_string(gLo) + " at=" + std::to_string(gAt) + " hi=" + std::to_string(gHi) + ")");
+            }
+        }
+
+        // NL3-004: HP-LP Series bounded peak + Multi Peak/Notch zero-delay stability and notch depth
+        {
+            constexpr double sr = 48000.0;
+            constexpr int n = 4096;
+            auto measureToneDb = [&](const FilterInputs &in, double freqHz, double amp) {
+                Nl3Filter flt;
+                flt.prepare(sr);
+                double e = 0.0;
+                int cnt = 0;
+                for (int i = 0; i < n; ++i) {
+                    const double y = flt.process(amp * std::sin(tables::TWO_PI * freqHz * i / sr), in);
+                    if (i >= n / 2) {
+                        e += y * y;
+                        ++cnt;
+                    }
+                }
+                const double rms = std::sqrt(e / std::max(1, cnt));
+                const double inRms = amp * 0.7071067811865475;
+                return 20.0 * std::log10((rms + 1e-12) / inRms);
+            };
+
+            // (a) HP-LP Series at f1=f2=1000 Hz, r=1.0 stays bounded (well below +46 dB / < 10.0 peak)
+            FilterInputs hplp;
+            hplp.filtMode = 1;
+            hplp.filt2Type = 2;
+            hplp.freq1Hz = 1000.0;
+            hplp.freq2Hz = 1000.0;
+            hplp.res01 = 1.0;
+            const double hplpSmallDb = measureToneDb(hplp, 1000.0, 0.01);
+            CHECK(hplpSmallDb < 26.0, "HP-LP Series small-signal gain at f1=f2, r=1.0 too high: " + std::to_string(hplpSmallDb));
+            Nl3Filter hplpF;
+            hplpF.prepare(sr);
+            double hplpPeak = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double s = std::sin(tables::TWO_PI * 1000.0 * i / sr);
+                hplpPeak = std::max(hplpPeak, std::abs(hplpF.process(s, hplp)));
+            }
+            CHECK(std::isfinite(hplpPeak) && hplpPeak < 4.5, "HP-LP Series large-signal peak unbounded: " + std::to_string(hplpPeak));
+
+            // (b) Multi Peak at f1=1000, f2Param=100, r=1.0 attenuates Nyquist instead of peaking +17 dB
+            FilterInputs mpk;
+            mpk.filtMode = 1;
+            mpk.filt2Type = 4;
+            mpk.freq1Hz = 1000.0;
+            mpk.freq2Param = 100.0;
+            mpk.res01 = 1.0;
+            const double mpkNyqDb = measureToneDb(mpk, sr * 0.49, 0.25);
+            CHECK(mpkNyqDb < -5.0, "Multi Peak must attenuate Nyquist instead of peaking: " + std::to_string(mpkNyqDb));
+
+            // (c) Multi Notch keeps deep notches (<= -30 dB) and aligned frequencies at r=0.5 and r=1.0
+            auto findNotchDb = [&](double r, double expectedHz) {
+                FilterInputs mnt;
+                mnt.filtMode = 1;
+                mnt.filt2Type = 5;
+                mnt.freq1Hz = 1000.0;
+                mnt.freq2Param = 100.0;
+                mnt.res01 = r;
+                return measureToneDb(mnt, expectedHz, 0.2);
+            };
+            CHECK(findNotchDb(0.5, 287.0) <= -30.0 && findNotchDb(0.5, 1000.0) <= -30.0 && findNotchDb(0.5, 3468.0) <= -30.0,
+                  "Multi Notch r=0.5 notches must stay <= -30 dB at aligned frequencies");
+            CHECK(findNotchDb(1.0, 302.0) <= -30.0 && findNotchDb(1.0, 1000.0) <= -30.0 && findNotchDb(1.0, 3312.0) <= -30.0,
+                  "Multi Notch r=1.0 notches must stay <= -30 dB at aligned frequencies");
+        }
     }
     benchmarkCpuRtf();
 
