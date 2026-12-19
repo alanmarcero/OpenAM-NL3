@@ -106,7 +106,7 @@ public:
     void setCcPan(double bipolarNeg1To1) noexcept;
     void setHostClock(double bpm, double ppq, bool playing) noexcept;
 
-    void process(float *outL, float *outR, int numSamples) noexcept;
+    void process(float *outL, float *outR, int numSamples, int blockOffset = 0) noexcept;
     EngineTelemetry getTelemetry() const noexcept;
 
 private:

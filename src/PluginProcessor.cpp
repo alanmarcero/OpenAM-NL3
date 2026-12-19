@@ -615,13 +615,13 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     for (const auto metadata : midiMessages) {
         const int pos = std::clamp(metadata.samplePosition, cursor, numSamples);
         if (pos > cursor) {
-            engine_.process(outL + cursor, outR + cursor, pos - cursor);
+            engine_.process(outL + cursor, outR + cursor, pos - cursor, cursor);
             cursor = pos;
         }
         handleMidiMessage(metadata.getMessage());
     }
     if (cursor < numSamples)
-        engine_.process(outL + cursor, outR + cursor, numSamples - cursor);
+        engine_.process(outL + cursor, outR + cursor, numSamples - cursor, cursor);
 
     // Emit arpeggiator MIDI Out events sample-accurately (zero heap allocation)
     midiMessages.clear();

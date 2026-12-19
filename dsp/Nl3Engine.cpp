@@ -1216,7 +1216,7 @@ void Nl3Engine::triggerMonoLfosIfFirstNote() noexcept
         monoLfo2_.triggerOnNote(prog_.core[P_LFO2_ENV_KBS], prog_.core[P_LFO2_SYNC] != 0);
 }
 
-void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
+void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffset) noexcept
 {
     if (numSamples <= 0)
         return;
@@ -1325,45 +1325,42 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
     double mono2Buf[CHUNK_MAX];
     double vibBuf[CHUNK_MAX];
 
+    ArpStepEvent ev;
     int offset = 0;
     while (offset < numSamples) {
         const int maxChunk = std::min(CHUNK_MAX, numSamples - offset);
         int chunk = maxChunk;
-        ArpStepEvent pendingEv;
+        // MIDI messages can split one host block into multiple calls to process().
+        const int sample = blockOffset + offset;
+        const double startPpq = useInternalClk ? internalPpq_ : hostPpq_ + sample * beatsPerSample;
 
-        // If Arpeggiator is running, advance up to the next Arp event or maxChunk
         if (arpRunning) {
-            chunk = 0;
-            while (chunk < maxChunk) {
-                const double curPpq = useInternalClk
-                    ? (internalPpq_ + static_cast<double>(chunk) * beatsPerSample)
-                    : (hostPpq_ + static_cast<double>(offset + chunk) * beatsPerSample);
-                const ArpStepEvent ev = arp_.stepSample(prog_, effBpm, curPpq, !useInternalClk);
-                if (ev.noteOn || ev.noteOff) {
-                    if (chunk == 0) {
-                        if (ev.noteOff && ev.offNote >= 0) {
-                            releaseNoteInternal(ev.offNote, true);
-                            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
-                                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset, static_cast<uint8_t>(ev.offNote), 0};
-                        }
-                        if (ev.noteOn && ev.onNote >= 0) {
-                            triggerNoteInternal(ev.onNote, ev.velocity, true);
-                            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
-                                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset, static_cast<uint8_t>(ev.onNote), static_cast<uint8_t>(std::clamp(ev.velocity, 1, 127))};
-                        }
-                        ++chunk;
-                        continue;
-                    }
-                    pendingEv = ev;
-                    break;
+            // An event found mid-chunk starts the next chunk. Keep it for that
+            // iteration so the arp clock advances exactly once per sample.
+            for (chunk = 0; chunk < maxChunk; ++chunk) {
+                if (!ev.noteOn && !ev.noteOff) {
+                    const double ppq = useInternalClk ? internalPpq_ + chunk * beatsPerSample
+                                                      : hostPpq_ + (sample + chunk) * beatsPerSample;
+                    ev = arp_.stepSample(prog_, effBpm, ppq, !useInternalClk);
                 }
-                ++chunk;
+                if (!ev.noteOn && !ev.noteOff)
+                    continue;
+                if (chunk != 0)
+                    break;
+                if (ev.noteOff && ev.offNote >= 0) {
+                    releaseNoteInternal(ev.offNote, true);
+                    if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
+                        arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {sample, static_cast<uint8_t>(ev.offNote), 0};
+                }
+                if (ev.noteOn && ev.onNote >= 0) {
+                    triggerNoteInternal(ev.onNote, ev.velocity, true);
+                    if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
+                        arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {
+                            sample, static_cast<uint8_t>(ev.onNote), static_cast<uint8_t>(std::clamp(ev.velocity, 1, 127))};
+                }
+                ev = {};
             }
         }
-
-        const double startPpq = useInternalClk
-            ? internalPpq_
-            : (hostPpq_ + static_cast<double>(offset) * beatsPerSample);
 
         for (int i = 0; i < chunk; ++i) {
             sumL[i] = 0.0;
@@ -1411,17 +1408,6 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples) noexcept
             outR[offset + i] = fR;
             blockPeakL = std::max(blockPeakL, std::abs(fL));
             blockPeakR = std::max(blockPeakR, std::abs(fR));
-        }
-
-        if (pendingEv.noteOff && pendingEv.offNote >= 0) {
-            releaseNoteInternal(pendingEv.offNote, true);
-            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
-                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset + chunk, static_cast<uint8_t>(pendingEv.offNote), 0};
-        }
-        if (pendingEv.noteOn && pendingEv.onNote >= 0) {
-            triggerNoteInternal(pendingEv.onNote, pendingEv.velocity, true);
-            if (arpOutCount_ < static_cast<int>(arpOutBuf_.size()))
-                arpOutBuf_[static_cast<size_t>(arpOutCount_++)] = {offset + chunk, static_cast<uint8_t>(pendingEv.onNote), static_cast<uint8_t>(std::clamp(pendingEv.velocity, 1, 127))};
         }
 
         offset += chunk;
