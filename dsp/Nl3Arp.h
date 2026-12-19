@@ -47,6 +47,7 @@ public:
         stillCounter_ = 0;
         maskIdx_ = 0;
         lastStepIndex_ = -1;
+        playedAhead_ = false;
         patternStarted_ = false;
         currentStepNote_ = -1;
         rng_ = 0x51A7F311U;
@@ -141,10 +142,14 @@ public:
             const double beatsPerStep = tables::ARP_SYNC_BEATS_PER_STEP[bin];
             stepsPerSec = (std::clamp(bpm, 30.0, 240.0) / 60.0) / beatsPerStep;
             if (hostPlaying) {
-                const int64_t stepIdx = static_cast<int64_t>(std::floor(hostPpq / beatsPerStep));
-                if (stepIdx != lastStepIndex_) {
+                const double step = hostPpq / beatsPerStep;
+                const int64_t stepIdx = static_cast<int64_t>(std::floor(step));
+                if (!patternStarted_ || stepIdx != lastStepIndex_) {
+                    // A key pressed in the last half of a step already played the upcoming beat.
+                    triggerStep = !patternStarted_ || !playedAhead_ || stepIdx != lastStepIndex_ + 1;
+                    playedAhead_ = !patternStarted_ && step - static_cast<double>(stepIdx) >= 0.5;
                     lastStepIndex_ = stepIdx;
-                    triggerStep = true;
+                    stepPhase_ = 0.0;
                 }
             }
             if (!hostPlaying) {
@@ -218,6 +223,7 @@ private:
         stillCounter_ = 0;
         maskIdx_ = 0;
         lastStepIndex_ = -1;
+        playedAhead_ = false;
         patternStarted_ = false;
     }
 
@@ -385,6 +391,7 @@ private:
     double stepPhase_ = 0.0;
     double gateRemainingSamples_ = 0.0;
     int64_t lastStepIndex_ = -1;
+    bool playedAhead_ = false;
 
     int mainIdx_ = 0;
     int mainDir_ = 1;

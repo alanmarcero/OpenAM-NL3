@@ -553,6 +553,35 @@ void testDualUnisonChordMonoAndArp()
     }
 }
 
+void testHostArpTiming()
+{
+    nl3::Nl3Engine eng;
+    eng.prepare(48000.0);
+    auto p = nl3::Program::soundInit();
+    p.core[nl3::P_ARP_RUN] = 1;
+    p.core[nl3::P_ARP_SYNC] = 1;
+    p.core[nl3::P_ARP_SYNC_DIV] = 96; // 1/16, 6000 samples at 120 BPM
+    p.core[nl3::P_CLOCK_SOURCE] = 0;
+    std::vector<float> left(12000), right(12000);
+    nl3::ArpMidiOutEvent events[16];
+    for (double ppq : {0.0, 0.19}) {
+        eng.loadProgram(p, false);
+        eng.setHostClock(120.0, ppq, true);
+        eng.noteOn(60, 100);
+        // A controller message splits a single host block into two render calls.
+        eng.process(left.data(), right.data(), 3200);
+        eng.process(left.data() + 3200, right.data() + 3200, 8800, 3200);
+        const int count = eng.drainArpMidiOut(events, 16);
+        const int next = ppq == 0.0 ? 6000 : 7440;
+        CHECK(count == 4 && events[0].velocity && events[0].sampleOffset == 0 &&
+                  events[2].velocity && std::abs(events[2].sampleOffset - next) <= 1,
+              "Host arp must start once on key-down and keep the next full step across MIDI splits");
+        CHECK(count == 4 && !events[1].velocity && events[1].sampleOffset == 3600 &&
+                  !events[3].velocity && events[3].sampleOffset - events[2].sampleOffset == 3600,
+              "Both arp gates must last 60% of a step regardless of render boundaries");
+    }
+}
+
 void testNoHangingNotes()
 {
     constexpr double SR = 44100.0;
@@ -1053,6 +1082,7 @@ int main(int argc, char **argv)
     testFilters();
     testModulationAndMorphPolarities();
     testDualUnisonChordMonoAndArp();
+    testHostArpTiming();
     testNoHangingNotes();
     testUnisonStackAudioQuality();
     testAll256AlanPatchesAndBlockSize(presetsDir);
