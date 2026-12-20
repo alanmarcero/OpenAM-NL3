@@ -1891,18 +1891,19 @@ bool OpenAmNl3Processor::createUserBankFolder(const juce::String &bankName)
 
 juce::File OpenAmNl3Processor::renderPreviewWav() const
 {
-    nl3::Nl3Engine offline;
+    // Heap-allocate Nl3Engine (~1.8 MB) so Windows threads do not overflow a 1 MB stack.
+    auto offline = std::make_unique<nl3::Nl3Engine>();
     constexpr double sr = 44100.0;
-    offline.prepare(sr);
-    offline.loadProgram(getCurrentProgramSnapshot(), false);
+    offline->prepare(sr);
+    offline->loadProgram(getCurrentProgramSnapshot(), false);
     constexpr int totalSamples = static_cast<int>(sr * 2.0);
     constexpr int holdSamples = static_cast<int>(sr * 1.1);
     juce::AudioBuffer<float> buf(2, totalSamples);
     buf.clear();
-    offline.noteOn(60, 108);
-    offline.process(buf.getWritePointer(0), buf.getWritePointer(1), holdSamples);
-    offline.noteOff(60);
-    offline.process(buf.getWritePointer(0) + holdSamples, buf.getWritePointer(1) + holdSamples, totalSamples - holdSamples);
+    offline->noteOn(60, 108);
+    offline->process(buf.getWritePointer(0), buf.getWritePointer(1), holdSamples);
+    offline->noteOff(60);
+    offline->process(buf.getWritePointer(0) + holdSamples, buf.getWritePointer(1) + holdSamples, totalSamples - holdSamples);
     return suite::WavDragButton::writeTempWav("OpenAM-NL3_" + getCurrentProgramDisplayName(), buf, sr);
 }
 
