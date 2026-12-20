@@ -68,6 +68,7 @@ public:
         lfo1_.prepare(sr_);
         lfo2_.prepare(sr_);
         dcCoeff_ = std::exp(-tables::TWO_PI * 7.0 * invSr_);
+        filtCutCoeff_ = 1.0 - std::exp(-1.0 / (0.005 * sr_));
     }
 
     void reset() noexcept
@@ -96,6 +97,7 @@ public:
         polyAftertouch01_ = 0.0;
         age_ = 0;
         ctrlCountdown_ = 0;
+        filtSmoothInit_ = false;
         ampEnv_.reset();
         filtEnv_.reset();
         modEnv_.reset();
@@ -126,6 +128,7 @@ public:
         stackGain_ = gainScale;
         age_ = age;
         ctrlCountdown_ = 0;
+        filtSmoothInit_ = false;
 
         if (!legato) {
             osc1x_.reset(seedOffset, randomizePhase);
@@ -189,6 +192,7 @@ public:
         gateHeld_ = true;
         sustainHeld_ = false;
         ctrlCountdown_ = 0;
+        filtSmoothInit_ = false;
         if (!legato || ampEnv_.isIdle()) {
             ampEnv_.trigger(false);
             filtEnv_.trigger(false);
@@ -204,6 +208,7 @@ public:
         stackPan_ = pan;
         stackGain_ = gainScale;
         ctrlCountdown_ = 0;
+        filtSmoothInit_ = false;
     }
 
     void releaseNote(bool sustainPedalDown) noexcept
@@ -317,8 +322,10 @@ public:
                 }
             }
             const bool gliding = std::abs(currentPitch_ - targetPitch_) > 1e-6;
+            const bool filtSlewing = (std::abs(filt1Smooth_ - targetF1Param_) > 1e-4)
+                                  || (std::abs(filt2Smooth_ - targetF2Param_) > 1e-4);
             const bool needPitchUpdate = gliding || hasAudioRatePitchMod || hasVib;
-            const bool needFiltUpdate = hasAudioRateFiltMod || (gliding && kbtOn);
+            const bool needFiltUpdate = hasAudioRateFiltMod || filtSlewing || (gliding && kbtOn);
 
             double curBaseF1Hz = cachedBaseF1Hz_;
             double curBaseF2Hz = cachedBaseF2Hz_;
@@ -433,12 +440,25 @@ public:
                 oi.oscMix = std::clamp(morphCached_.slotVal[MS_OSCMIX] + oscMixOffset, 0.0, 127.0);
 
                 if (needFiltUpdate || filt1Mod != 0.0 || filt2Mod != 0.0) {
+                    if (filtSlewing) {
+                        filt1Smooth_ += (targetF1Param_ - filt1Smooth_) * filtCutCoeff_;
+                        filt2Smooth_ += (targetF2Param_ - filt2Smooth_) * filtCutCoeff_;
+                        if (std::abs(targetF1Param_ - filt1Smooth_) <= 1e-4)
+                            filt1Smooth_ = targetF1Param_;
+                        if (std::abs(targetF2Param_ - filt2Smooth_) <= 1e-4)
+                            filt2Smooth_ = targetF2Param_;
+                        const double kbtOff = kbtOn ? (commonNote - 36.0) : 0.0;
+                        cachedBaseF1Hz_ = tables::filterCutoffHz(std::clamp(filt1Smooth_ + kbtOff, 0.0, 127.0));
+                        cachedBaseF2Hz_ = tables::filterCutoffHz(std::clamp(filt2Smooth_, 0.0, 127.0));
+                        curBaseF1Hz = cachedBaseF1Hz_;
+                        curBaseF2Hz = cachedBaseF2Hz_;
+                    }
                     const double fEnvContrib = fEnvInv ? (fEnvAmtCached_ * (1.0 - filtEnvVal)) : (fEnvAmtCached_ * filtEnvVal);
                     const double kbtOffset = kbtOn ? (commonNote - 36.0) : 0.0;
-                    const double effF1 = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + kbtOffset + fEnvContrib + filt1Mod, 0.0, 127.0);
+                    const double effF1 = std::clamp(filt1Smooth_ + kbtOffset + fEnvContrib + filt1Mod, 0.0, 127.0);
                     curBaseF1Hz = tables::filterCutoffHz(effF1);
-                    if (f2EnvOn || filt2Mod != 0.0) {
-                        const double effF2 = std::clamp(baseF2ParamCached_ + (f2EnvOn ? fEnvContrib : 0.0) + filt2Mod, 0.0, 127.0);
+                    if (f2EnvOn || filt2Mod != 0.0 || filtSlewing) {
+                        const double effF2 = std::clamp(filt2Smooth_ + (f2EnvOn ? fEnvContrib : 0.0) + filt2Mod, 0.0, 127.0);
                         fi.freq2Param = effF2;
                         curBaseF2Hz = tables::filterCutoffHz(effF2);
                     }
@@ -606,10 +626,17 @@ private:
         cachedOscIn_ = oi;
 
         const double kbtOffset = (p.core[P_FILT1_KBT] != 0) ? (commonNote - 36.0) : 0.0;
-        const double effF1 = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + kbtOffset, 0.0, 127.0);
-        baseF2ParamCached_ = ctx.isDistLp ? static_cast<double>(p.core[P_FILT_FREQ2]) : morphCached_.slotVal[MS_FILT_FREQ2];
+        targetF1Param_ = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1], 0.0, 127.0);
+        targetF2Param_ = ctx.isDistLp ? static_cast<double>(p.core[P_FILT_FREQ2]) : morphCached_.slotVal[MS_FILT_FREQ2];
+        baseF2ParamCached_ = targetF2Param_;
+        if (!filtSmoothInit_) {
+            filt1Smooth_ = targetF1Param_;
+            filt2Smooth_ = targetF2Param_;
+            filtSmoothInit_ = true;
+        }
+        const double effF1 = std::clamp(filt1Smooth_ + kbtOffset, 0.0, 127.0);
         cachedBaseF1Hz_ = tables::filterCutoffHz(effF1);
-        cachedBaseF2Hz_ = tables::filterCutoffHz(baseF2ParamCached_);
+        cachedBaseF2Hz_ = tables::filterCutoffHz(filt2Smooth_);
 
         cachedFiltIn_.filtMode = p.core[P_FILT_MODE];
         cachedFiltIn_.filt1Type = p.core[P_FILT1_TYPE];
@@ -696,6 +723,12 @@ private:
     double menvAmtCached_ = 0.0;
     double fEnvAmtCached_ = 0.0;
     double baseF2ParamCached_ = 100.0;
+    double targetF1Param_ = 127.0;
+    double targetF2Param_ = 100.0;
+    double filt1Smooth_ = 127.0;
+    double filt2Smooth_ = 100.0;
+    double filtCutCoeff_ = 0.0045;
+    bool filtSmoothInit_ = false;
     double cachedBaseF1Hz_ = 20000.0;
     double cachedBaseF2Hz_ = 6000.0;
     double cachedOutGain_ = 0.22;

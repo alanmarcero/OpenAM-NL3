@@ -68,6 +68,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout &layouts) const override;
     void processBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
+    void processBlockBypassed(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
 
     juce::AudioProcessorEditor *createEditor() override;
     bool hasEditor() const override { return true; }
@@ -277,6 +278,7 @@ private:
 
     // Audio -> Message thread live SysEx / Program Change / Learn commit handoff
     int pendingBankSelect_ = -1;
+    bool bypassed_ = false; // set by the first bypassed block; processBlock clears it
     std::atomic<int> pendingMidiPc_{-1};
     std::atomic<int> pendingMidiBank_{-1};
     std::atomic<bool> pendingSyxReady_{false};
