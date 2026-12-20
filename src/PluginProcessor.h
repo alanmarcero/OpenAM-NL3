@@ -28,8 +28,11 @@
 
 struct Nl3Bank
 {
+    juce::String id;
     juce::String name;
     bool isFactory = false;
+    bool readOnly = false;
+    juce::File folderPath;
     std::vector<nl3::Program> programs;
 };
 
