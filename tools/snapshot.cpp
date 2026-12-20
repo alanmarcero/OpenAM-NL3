@@ -491,7 +491,8 @@ float pumpPeak(OpenAmNl3Processor &proc, int numBlocks, const juce::MidiBuffer &
 
 void runStuckNoteChecks(const juce::File &tmpRoot)
 {
-    OpenAmNl3Processor proc;
+    auto procPtr = std::make_unique<OpenAmNl3Processor>();
+    auto &proc = *procPtr;
     proc.setTestProgramFolder(tmpRoot.getChildFile("StuckPrograms"));
     proc.setPlayConfigDetails(0, 2, 48000.0, 256);
     proc.prepareToPlay(48000.0, 256);
