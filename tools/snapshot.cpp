@@ -473,6 +473,47 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     }
 }
 
+// Returns the output peak of numBlocks blocks. The first block gets first.
+float pumpPeak(OpenAmNl3Processor &proc, int numBlocks, const juce::MidiBuffer &first = {})
+{
+    juce::AudioBuffer<float> buf(2, 256);
+    float peak = 0.0f;
+    for (int i = 0; i < numBlocks; ++i) {
+        buf.clear();
+        juce::MidiBuffer midi;
+        if (i == 0)
+            midi = first;
+        proc.processBlock(buf, midi);
+        peak = std::max(peak, buf.getMagnitude(0, 256));
+    }
+    return peak;
+}
+
+void runStuckNoteChecks(const juce::File &tmpRoot)
+{
+    OpenAmNl3Processor proc;
+    proc.setTestProgramFolder(tmpRoot.getChildFile("StuckPrograms"));
+    proc.setPlayConfigDetails(0, 2, 48000.0, 256);
+    proc.prepareToPlay(48000.0, 256);
+    proc.loadSoundInit();
+    juce::MidiBuffer on;
+    on.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 7);
+    juce::MidiBuffer off;
+    off.addEvent(juce::MidiMessage::noteOff(1, 60), 7);
+
+    // A host bypass drops MIDI. The note must still end.
+    const float bypassPlayed = pumpPeak(proc, 20, on);
+    {
+        juce::AudioBuffer<float> buf(2, 256);
+        juce::MidiBuffer midi(off);
+        proc.processBlockBypassed(buf, midi);
+    }
+    pumpPeak(proc, 2 * 48000 / 256);
+    const float bypassTail = pumpPeak(proc, 24000 / 256);
+    std::printf("    note-off during a host bypass: played peak %.4f, tail peak %.6f\n", bypassPlayed, bypassTail);
+    check(bypassPlayed > 0.01f && bypassTail < 1e-4f, "A note-off sent during a host bypass must release the note");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -501,6 +542,7 @@ int main(int argc, char **argv)
         ed.setFrozenForSnapshot(true);
 
         runAutomatedHostAndUiChecks(proc, ed, tmpRoot);
+        runStuckNoteChecks(tmpRoot);
 
         if (!verifyOnly) {
             // Reset to clean deterministic Bank 1:001 state for preview.png

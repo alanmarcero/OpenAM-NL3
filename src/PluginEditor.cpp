@@ -208,6 +208,10 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
 
 OpenAmNl3Editor::~OpenAmNl3Editor()
 {
+    if (auditionActive_) {
+        auditionActive_ = false;
+        proc_.triggerAuditionNote(false, 60);
+    }
     releaseAllPerformanceInputs();
     stopTimer();
     setLookAndFeel(nullptr);
@@ -1643,6 +1647,10 @@ bool OpenAmNl3Editor::keyStateChanged(bool)
 
 void OpenAmNl3Editor::focusLost(FocusChangeType)
 {
+    if (auditionActive_) {
+        auditionActive_ = false;
+        proc_.triggerAuditionNote(false, 60);
+    }
     releaseAllPerformanceInputs();
     repaint();
 }
@@ -2292,10 +2300,16 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
             repaint();
         };
         cb.onAutoAudition = [this]() {
+            const uint64_t gen = ++auditionGen_;
+            if (auditionActive_)
+                proc_.triggerAuditionNote(false, 60);
             proc_.triggerAuditionNote(true, 60);
-            juce::Timer::callAfterDelay(280, [safe = juce::Component::SafePointer<OpenAmNl3Editor>(this)]() {
-                if (safe != nullptr)
-                    safe->proc_.triggerAuditionNote(false, 60);
+            auditionActive_ = true;
+            juce::Timer::callAfterDelay(280, [safe = juce::Component::SafePointer<OpenAmNl3Editor>(this), gen]() {
+                if (safe == nullptr || safe->auditionGen_ != gen)
+                    return;
+                safe->auditionActive_ = false;
+                safe->proc_.triggerAuditionNote(false, 60);
             });
         };
         cb.onSavePatch = [this](const juce::String &name, const juce::String &) {

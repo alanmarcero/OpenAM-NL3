@@ -202,6 +202,8 @@ private:
     uint64_t demoNotesHi_ = 0;
     float liveLfoPhase1_ = 0.0f;
     float liveLfoPhase2_ = 0.0f;
+    bool auditionActive_ = false;
+    uint64_t auditionGen_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmNl3Editor)
 };

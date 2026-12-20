@@ -372,9 +372,19 @@ void OpenAmNl3Processor::drainAudioCommands() noexcept
     }
 }
 
+// A host bypass drops MIDI and its note-offs. The first bypassed block releases every note and the pedal.
+void OpenAmNl3Processor::processBlockBypassed(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &)
+{
+    if (!bypassed_)
+        engine_.releaseAllNotes(true);
+    bypassed_ = true;
+    buffer.clear();
+}
+
 void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
+    bypassed_ = false;
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0)
         return;
