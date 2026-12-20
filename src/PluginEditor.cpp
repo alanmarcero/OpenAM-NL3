@@ -2332,6 +2332,10 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
         cb.onCopyPatch = [this]() { proc_.copyPatchToClipboard(); };
         cb.onPastePatch = [this]() { proc_.pastePatchFromClipboard(); repaint(); };
         cb.onCreateUserBank = [this](const juce::String &name) { proc_.createUserBankFolder(name); };
+        cb.onRescan = [this]() {
+            proc_.rescanUserBanks();
+            proc_.syncPatchBankManager();
+        };
         cb.onImportFiles = [this]() {
             suiteFileChooser_ = std::make_unique<juce::FileChooser>("Import Patch / Bank (.syx, .mid, .fxp, .zip)",
                 proc_.programFolder(), "*.syx;*.mid;*.fxp;*.zip;*.oamnl3");

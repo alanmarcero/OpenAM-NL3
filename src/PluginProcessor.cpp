@@ -112,9 +112,9 @@ OpenAmNl3Processor::OpenAmNl3Processor()
     metaTemplate_ = nl3::Program::soundInit();
     compareSnapshot_ = metaTemplate_;
     loadEmbeddedFactoryBanks();
-    rescanUserBanks();
     if (wrapperType != wrapperType_Undefined)
         patchManager_.loadDatabase();
+    rescanUserBanks();
     syncPatchBankManager();
 
     if (!banks_.empty() && !banks_[0].programs.empty()) {
@@ -190,16 +190,17 @@ void OpenAmNl3Processor::rescanUserBanks()
     if (banks_.size() > 2)
         banks_.resize(2);
 
-    const auto root = programFolder();
-    if (!root.isDirectory())
-        return;
-
-    auto scanFolderIntoBank = [&](const juce::File &dir, const juce::String &bankLabel) {
+    const auto zipCache = patchManager_.zipCacheDirectory();
+    auto scanFolderIntoBank = [&](const juce::File &dir, const juce::String &bankLabel,
+                                  const juce::String &bankId, bool recursive, bool readOnly) {
         Nl3Bank bank;
+        bank.id = bankId;
         bank.name = bankLabel;
         bank.isFactory = false;
-        auto files = dir.findChildFiles(juce::File::findFiles, false);
-        files.sort();
+        bank.readOnly = readOnly;
+        bank.folderPath = dir;
+        const auto files = suite::PatchBankManager::collectPatchFiles(
+            dir, ".oamnl3;.syx;.mid", zipCache, recursive);
         for (const auto &f : files) {
             if (f.getFileName().startsWith("._"))
                 continue;
@@ -226,11 +227,26 @@ void OpenAmNl3Processor::rescanUserBanks()
             banks_.push_back(std::move(bank));
     };
 
-    scanFolderIntoBank(root, "User Programs");
-    auto subDirs = root.findChildFiles(juce::File::findDirectories, false);
-    subDirs.sort();
-    for (const auto &sub : subDirs)
-        scanFolderIntoBank(sub, "User: " + sub.getFileName());
+    const auto root = programFolder();
+    if (root.isDirectory()) {
+        // Non-recursive root scan picks up loose files/.zips without double-counting subfolders.
+        scanFolderIntoBank(root, "User Programs", "user_" + sanitizeFileName("User Programs"), false, false);
+        auto subDirs = root.findChildFiles(juce::File::findDirectories, false);
+        subDirs.sort();
+        for (const auto &sub : subDirs) {
+            const auto label = "User: " + sub.getFileName();
+            scanFolderIntoBank(sub, label, "user_" + sanitizeFileName(label), true, false);
+        }
+    }
+
+    for (const auto &src : patchManager_.externalSources()) {
+        if (!src.enabled)
+            continue;
+        const juce::File target(src.path);
+        if (!target.exists())
+            continue;
+        scanFolderIntoBank(target, target.getFileNameWithoutExtension(), "ext_" + src.id, true, true);
+    }
 }
 
 void OpenAmNl3Processor::prepareToPlay(double sampleRate, int)
@@ -1495,12 +1511,14 @@ void OpenAmNl3Processor::syncPatchBankManager()
         for (size_t bi = 0; bi < banks_.size(); ++bi) {
             const auto &b = banks_[bi];
             suite::BankRecord br;
-            br.id = b.isFactory ? ("factory_" + juce::String(static_cast<int>(bi)))
-                                : ("user_" + sanitizeFileName(b.name));
+            br.id = b.id.isNotEmpty() ? b.id
+                  : (b.isFactory ? ("factory_" + juce::String(static_cast<int>(bi)))
+                                 : ("user_" + sanitizeFileName(b.name)));
             br.name = b.name;
             br.kind = b.isFactory ? suite::BankKind::Factory : suite::BankKind::User;
-            br.readOnly = b.isFactory;
+            br.readOnly = b.isFactory || b.readOnly;
             br.originalIndex = static_cast<int>(bi);
+            br.folderPath = b.folderPath;
             br.patches.reserve(b.programs.size());
             for (size_t si = 0; si < b.programs.size(); ++si) {
                 const auto &p = b.programs[si];
@@ -1514,7 +1532,7 @@ void OpenAmNl3Processor::syncPatchBankManager()
                 pr.stdCategory = suite::mapNativeCategoryToStandard(pr.nativeCategory, pr.name);
                 pr.contentHash = suite::fnv1a64(p.core.data(), p.core.size() * sizeof(int))
                                ^ suite::fnv1a64(p.morph.data(), sizeof(p.morph));
-                pr.readOnly = b.isFactory;
+                pr.readOnly = br.readOnly;
                 br.patches.push_back(std::move(pr));
             }
             records.push_back(std::move(br));
