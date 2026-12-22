@@ -91,6 +91,7 @@ OpenAmNl3Processor::OpenAmNl3Processor()
         const size_t idx = static_cast<size_t>(id);
         paramIds_[idx] = juce::String(nl3::paramIdString(id));
         rawParams_[idx] = apvts.getRawParameterValue(paramIds_[idx]);
+        midiCcEntries_[idx] = midiCc.findEntry(rawParams_[idx]);
         const int def = nl3::getParamInfo(id).defVal;
         lastAppliedVals_[idx] = def;
         lastHostVals_[idx] = def;
@@ -407,25 +408,34 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
 
     const double blockStartMs = juce::Time::getMillisecondCounterHiRes();
 
-    // 1. Drain UI commands & lock-free extended settings / voice / macro snapshots
+    // 1. Drain UI commands & lock-free extended settings / voice / macro snapshots (only copy when version changes)
     drainAudioCommands();
-    rtSettingsAudio_ = rtSettingsBuf_.read();
-    nl3::ExtendedVoiceConfig vcfg = extVoiceCfgBuf_.read();
-    const int activeQual = isNonRealtime() ? rtSettingsAudio_.offlineQuality : rtSettingsAudio_.realtimeQuality;
-    vcfg.qualityOverride = (activeQual == 0) ? 0 : 1;
-    engine_.setExtendedConfig(vcfg);
-    macroRtAudio_ = macroRtBuf_.read();
+    const uint32_t cfgVer = extCfgVersion_.load(std::memory_order_acquire);
+    const bool nonRt = isNonRealtime();
+    if (cfgVer != lastAudioExtCfgVersion_ || nonRt != lastAudioNonRealtime_) {
+        lastAudioExtCfgVersion_ = cfgVer;
+        lastAudioNonRealtime_ = nonRt;
+        rtSettingsAudio_ = rtSettingsBuf_.read();
+        nl3::ExtendedVoiceConfig vcfg = extVoiceCfgBuf_.read();
+        const int activeQual = nonRt ? rtSettingsAudio_.offlineQuality : rtSettingsAudio_.realtimeQuality;
+        vcfg.qualityOverride = (activeQual == 0) ? 0 : 1;
+        engine_.setExtendedConfig(vcfg);
+        macroRtAudio_ = macroRtBuf_.read();
+    }
 
-    // 2. Sync APVTS + MidiCcMapping + Macro offsets into engine (clear hwCc override when host/UI changes a param)
+    // 2. Sync APVTS + MidiCcMapping + Macro offsets into engine (O(1) entry dereference, zero hash lookups)
+    const bool macrosActive = hasActiveMacros_.load(std::memory_order_relaxed);
     std::array<float, nl3::N_TOTAL_PARAMS> macroOffsets{};
-    for (const auto &m : macroRtAudio_) {
-        for (int t = 0; t < suite::MacroSlot::kMaxTargets; ++t) {
-            const int pid = m.paramIndex[static_cast<size_t>(t)];
-            const float depth = m.depth[static_cast<size_t>(t)];
-            if (pid < 0 || pid >= nl3::N_TOTAL_PARAMS || std::abs(depth) < 1e-4f)
-                continue;
-            const float src = m.bipolar[static_cast<size_t>(t)] ? (m.value * 2.0f - 1.0f) : m.value;
-            macroOffsets[static_cast<size_t>(pid)] += src * depth;
+    if (macrosActive) {
+        for (const auto &m : macroRtAudio_) {
+            for (int t = 0; t < suite::MacroSlot::kMaxTargets; ++t) {
+                const int pid = m.paramIndex[static_cast<size_t>(t)];
+                const float depth = m.depth[static_cast<size_t>(t)];
+                if (pid < 0 || pid >= nl3::N_TOTAL_PARAMS || std::abs(depth) < 1e-4f)
+                    continue;
+                const float src = m.bipolar[static_cast<size_t>(t)] ? (m.value * 2.0f - 1.0f) : m.value;
+                macroOffsets[static_cast<size_t>(pid)] += src * depth;
+            }
         }
     }
 
@@ -441,10 +451,10 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
             hwCcOverride_[idx].store(HW_CC_UNSET, std::memory_order_relaxed);
         }
 
-        const int mappedVal = juce::roundToInt(midiCc.valueFor(rawParams_[idx]));
+        const int mappedVal = juce::roundToInt(MidiCcMapping::valueForEntry(midiCcEntries_[idx], rawParams_[idx]));
         const int hwVal = hwCcOverride_[idx].load(std::memory_order_relaxed);
         int eff = (hwVal != HW_CC_UNSET) ? hwVal : mappedVal;
-        if (std::abs(macroOffsets[idx]) > 1e-4f) {
+        if (macrosActive && std::abs(macroOffsets[idx]) > 1e-4f) {
             const auto info = nl3::getParamInfo(id);
             const float span = static_cast<float>(info.maxVal - info.minVal);
             eff = std::clamp(eff + juce::roundToInt(macroOffsets[idx] * span), info.minVal, info.maxVal);
@@ -582,7 +592,7 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
         if (midiCc.applyCc(cc, val)) {
             for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
                 const size_t idx = static_cast<size_t>(id);
-                const int eff = juce::roundToInt(midiCc.valueFor(rawParams_[idx]));
+                const int eff = juce::roundToInt(MidiCcMapping::valueForEntry(midiCcEntries_[idx], rawParams_[idx]));
                 if (eff != lastAppliedVals_[idx]) {
                     lastAppliedVals_[idx] = eff;
                     engine_.setParam(id, eff);
@@ -622,7 +632,7 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
             if (pid < 0 || pid >= nl3::N_TOTAL_PARAMS)
                 return;
             const size_t idx = static_cast<size_t>(pid);
-            if (midiCc.isLocked(paramIds_[idx]))
+            if (MidiCcMapping::isLockedEntry(midiCcEntries_[idx]))
                 return;
             hwCcOverride_[idx].store(pval, std::memory_order_relaxed);
             lastAppliedVals_[idx] = pval;
@@ -752,7 +762,32 @@ int OpenAmNl3Processor::getEffectiveParamValue(int paramId) const noexcept
     const int hw = hwCcOverride_[idx].load(std::memory_order_relaxed);
     if (hw != HW_CC_UNSET)
         return hw;
-    return juce::roundToInt(midiCc.valueFor(rawParams_[idx]));
+    return juce::roundToInt(MidiCcMapping::valueForEntry(midiCcEntries_[idx], rawParams_[idx]));
+}
+
+bool OpenAmNl3Processor::isParamLocked(int paramId) const noexcept
+{
+    if (paramId < 0 || paramId >= nl3::N_TOTAL_PARAMS)
+        return false;
+    return MidiCcMapping::isLockedEntry(midiCcEntries_[static_cast<size_t>(paramId)]);
+}
+
+uint64_t OpenAmNl3Processor::computeUiParamHash() const noexcept
+{
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](uint64_t v) noexcept {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(programRevision_.load(std::memory_order_relaxed));
+    mix(midiCc.revision());
+    mix(sectionMuteMask_.load(std::memory_order_relaxed));
+    mix(comparing_.load(std::memory_order_relaxed) ? 1u : 0u);
+    mix(static_cast<uint64_t>(arpMask_.load(std::memory_order_relaxed)));
+    mix(static_cast<uint64_t>(arpMaskLen_.load(std::memory_order_relaxed)));
+    for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id)
+        mix(static_cast<uint64_t>(static_cast<uint32_t>(getEffectiveParamValue(id))));
+    return h;
 }
 
 void OpenAmNl3Processor::setParamFromUi(int paramId, int value)
@@ -1745,6 +1780,7 @@ void OpenAmNl3Processor::refreshAudioThreadConfig()
     vcfg.pitchBendRangeOverride = copy.rt.pitchBendRangeOverride;
     extVoiceCfgBuf_.publish(vcfg);
 
+    bool anyMacro = false;
     std::array<MacroRtBinding, suite::ExtendedSettings::kNumMacros> macrosRt{};
     for (int i = 0; i < suite::ExtendedSettings::kNumMacros; ++i) {
         const auto &src = copy.macros[static_cast<size_t>(i)];
@@ -1760,12 +1796,16 @@ void OpenAmNl3Processor::refreshAudioThreadConfig()
             for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
                 if (paramIds_[static_cast<size_t>(id)] == pid) {
                     dst.paramIndex[static_cast<size_t>(t)] = id;
+                    if (std::abs(dst.depth[static_cast<size_t>(t)]) >= 1e-4f)
+                        anyMacro = true;
                     break;
                 }
             }
         }
     }
     macroRtBuf_.publish(macrosRt);
+    hasActiveMacros_.store(anyMacro, std::memory_order_relaxed);
+    extCfgVersion_.fetch_add(1, std::memory_order_release);
 }
 
 bool OpenAmNl3Processor::saveDefaultPreferences() const

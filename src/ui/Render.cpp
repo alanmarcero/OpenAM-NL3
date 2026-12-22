@@ -33,12 +33,8 @@ constexpr std::array<uint32_t, sizeof...(Is)> makeIndexArray(std::index_sequence
 // Angle in radians from 12 o'clock (0 = up, negative = CCW left, positive = CW right)
 inline float ledIndexAngleRad(int idx) noexcept
 {
-    return (-126.0f + 18.0f * static_cast<float>(idx)) * DEG2RAD;
-}
-
-inline int valToLedIdx(int val) noexcept
-{
-    return std::clamp(static_cast<int>(std::lround(static_cast<double>(std::clamp(val, 0, 127)) * 14.0 / 127.0)), 0, 14);
+    // Hardware-accurate 270-deg sweep (-135 deg to +135 deg across 15 LEDs)
+    return (-135.0f + (270.0f / 14.0f) * static_cast<float>(idx)) * DEG2RAD;
 }
 
 void drawSevenSegDigit(juce::Graphics &g, float x, float y, float w, float h, char ch, bool hasDot)
@@ -146,6 +142,256 @@ void drawSevenSegDigit(juce::Graphics &g, float x, float y, float w, float h, ch
     }
 }
 
+struct EncoderBaseCache
+{
+    juce::Image img;
+    float radiusScale = -1.0f;
+    float pixelScale = -1.0f;
+    float halfLogicalPx = 0.0f;
+};
+
+struct EncoderCapCache
+{
+    static constexpr int kSteps = 16;
+    float radiusScale = 0.0f;
+    float pixelScale = 0.0f;
+    float halfLogicalPx = 0.0f;
+    std::array<juce::Image, kSteps> frames;
+};
+
+struct LcdGlassCache
+{
+    juce::Image img;
+    juce::String l1, l2;
+    float w = 0.0f, h = 0.0f, scale = 0.0f;
+};
+
+struct KeybedCache
+{
+    juce::Image img;
+    uint64_t heldLo = ~0ULL;
+    uint64_t heldHi = ~0ULL;
+    float w = 0.0f, h = 0.0f, scale = 0.0f;
+};
+
+// Managed by JUCE DeletedAtShutdown so cached juce::Image objects release cleanly before plugin unload.
+struct RenderImageCaches final : private juce::DeletedAtShutdown
+{
+    std::array<EncoderBaseCache, 4> encoderBases{};
+    size_t nextBaseSlot = 0;
+    std::array<EncoderCapCache, 4> encoderCaps{};
+    size_t nextCapSlot = 0;
+    LcdGlassCache lcdGlass;
+    KeybedCache keybed;
+
+    ~RenderImageCaches() override { instance_ = nullptr; }
+
+    static RenderImageCaches &get()
+    {
+        if (instance_ == nullptr)
+            instance_ = new RenderImageCaches();
+        return *instance_;
+    }
+
+private:
+    static inline RenderImageCaches *instance_ = nullptr;
+};
+
+const EncoderBaseCache &getEncoderBaseSprite(float radiusScale, float pixelScale)
+{
+    const float clampedScale = std::clamp(pixelScale, 0.5f, 4.0f);
+    auto &holder = RenderImageCaches::get();
+    auto &cache = holder.encoderBases;
+    for (const auto &e : cache) {
+        if (e.img.isValid() && std::abs(e.radiusScale - radiusScale) < 0.005f
+            && std::abs(e.pixelScale - clampedScale) < 0.02f) {
+            return e;
+        }
+    }
+    auto &slot = cache[holder.nextBaseSlot++ % cache.size()];
+    slot.radiusScale = radiusScale;
+    slot.pixelScale = clampedScale;
+    const float s = radiusScale;
+    const float rOuter = px(11.1f * s);
+    const float pad = px(2.2f);
+    const float halfLogical = std::ceil(rOuter + pad);
+    slot.halfLogicalPx = halfLogical;
+    const int side = std::max(1, static_cast<int>(std::ceil(halfLogical * 2.0f * clampedScale)));
+    slot.img = juce::Image(juce::Image::ARGB, side, side, true);
+    juce::Graphics ig(slot.img);
+    ig.addTransform(juce::AffineTransform::scale(clampedScale));
+
+    const juce::Point<float> c(halfLogical, halfLogical);
+    const float chordY = c.y + px(8.45f * s);
+
+    // 1. Grounded bottom-right shadow clipped cleanly at bottom chord
+    {
+        juce::Graphics::ScopedSaveState ss(ig);
+        ig.reduceClipRegion(juce::Rectangle<int>(
+            static_cast<int>(std::floor(c.x - rOuter - 2.0f)),
+            static_cast<int>(std::floor(c.y - rOuter - 2.0f)),
+            static_cast<int>(std::ceil(rOuter * 2.0f + 8.0f)),
+            static_cast<int>(std::ceil((chordY - (c.y - rOuter)) + px(0.9f)))));
+        ig.setColour(juce::Colours::black.withAlpha(0.38f));
+        ig.fillEllipse(c.x - rOuter + px(0.55f), c.y - rOuter + px(0.65f), rOuter * 2.0f, rOuter * 1.92f);
+    }
+
+    // 2. Dark circular collar housing clipped at bottom horizontal chord
+    {
+        juce::Graphics::ScopedSaveState ss(ig);
+        ig.reduceClipRegion(juce::Rectangle<int>(
+            static_cast<int>(std::floor(c.x - rOuter - 2.0f)),
+            static_cast<int>(std::floor(c.y - rOuter - 2.0f)),
+            static_cast<int>(std::ceil(rOuter * 2.0f + 4.0f)),
+            static_cast<int>(std::ceil((chordY - (c.y - rOuter)) + 1.0f))));
+
+        juce::ColourGradient rimGrad(juce::Colour(0xff2c313a), c.x - rOuter, c.y - rOuter,
+                                     juce::Colour(0xff0b0d10), c.x + rOuter, c.y + rOuter, false);
+        ig.setGradientFill(rimGrad);
+        ig.fillEllipse(c.x - rOuter, c.y - rOuter, rOuter * 2.0f, rOuter * 2.0f);
+
+        const float rFloor = px(10.35f * s);
+        ig.setColour(col::collarFloor);
+        ig.fillEllipse(c.x - rFloor, c.y - rFloor, rFloor * 2.0f, rFloor * 2.0f);
+    }
+
+    const float chordHalfW = std::sqrt(std::max(0.0f, rOuter * rOuter - (chordY - c.y) * (chordY - c.y)));
+    ig.setColour(juce::Colour(0xff2b3038));
+    ig.drawLine(c.x - chordHalfW, chordY, c.x + chordHalfW, chordY, 1.2f);
+
+    // 3. 15 unlit radial LED pockets
+    const float rLedIn = px(7.45f * s);
+    const float rLedOut = px(9.95f * s);
+    const float barWOut = px(1.42f * s);
+    const float barWIn = px(1.12f * s);
+    for (int i = 0; i < 15; ++i) {
+        const float ang = ledIndexAngleRad(i);
+        const float sn = std::sin(ang);
+        const float cs = -std::cos(ang);
+        const float tx = -cs;
+        const float ty = sn;
+        juce::Path bar;
+        bar.startNewSubPath(c.x + sn * rLedIn - tx * barWIn * 0.5f, c.y + cs * rLedIn - ty * barWIn * 0.5f);
+        bar.lineTo(c.x + sn * rLedOut - tx * barWOut * 0.5f, c.y + cs * rLedOut - ty * barWOut * 0.5f);
+        bar.lineTo(c.x + sn * rLedOut + tx * barWOut * 0.5f, c.y + cs * rLedOut + ty * barWOut * 0.5f);
+        bar.lineTo(c.x + sn * rLedIn + tx * barWIn * 0.5f, c.y + cs * rLedIn + ty * barWIn * 0.5f);
+        bar.closeSubPath();
+        ig.setColour(col::ledPocket);
+        ig.fillPath(bar);
+        ig.setColour(col::ledOff);
+        ig.fillPath(bar);
+    }
+
+    // Drop shadow for the fluted encoder cap (cap itself rotates dynamically per-encoder!)
+    const float rSkirt = px(6.85f * s);
+    ig.setColour(juce::Colours::black.withAlpha(0.65f));
+    ig.fillEllipse(c.x - rSkirt + px(0.55f * s), c.y - rSkirt + px(0.75f * s), rSkirt * 2.0f, rSkirt * 2.0f);
+    return slot;
+}
+
+void renderRotatingEncoderCap(juce::Graphics &g, juce::Point<float> c, float s, float angleRad)
+{
+    const float rSkirt = px(6.85f * s);
+    const float rTop = px(5.35f * s);
+
+    juce::Path skirt;
+    constexpr int FLUTES = 18;
+    constexpr int STEPS = FLUTES * 4;
+    for (int i = 0; i <= STEPS; ++i) {
+        const float a = angleRad + static_cast<float>(i) * (6.2831853f / static_cast<float>(STEPS));
+        const float wave = std::cos(static_cast<float>(FLUTES) * (a - angleRad));
+        const float rad = rSkirt - px(0.34f * s) * (0.5f - 0.5f * wave);
+        const float x = c.x + std::cos(a) * rad;
+        const float y = c.y + std::sin(a) * rad;
+        if (i == 0) skirt.startNewSubPath(x, y);
+        else skirt.lineTo(x, y);
+    }
+    skirt.closeSubPath();
+
+    juce::ColourGradient skirtGrad(juce::Colour(0xff343943), c.x - rSkirt, c.y - rSkirt,
+                                   juce::Colour(0xff0b0c0e), c.x + rSkirt, c.y + rSkirt, false);
+    g.setGradientFill(skirtGrad);
+    g.fillPath(skirt);
+    juce::ColourGradient fluteHi(juce::Colours::white.withAlpha(0.18f), c.x - rSkirt, c.y - rSkirt,
+                                 juce::Colours::black.withAlpha(0.28f), c.x + rSkirt, c.y + rSkirt, false);
+    g.setGradientFill(fluteHi);
+    g.strokePath(skirt, juce::PathStrokeType(0.95f));
+
+    // Subtle machined flute index notches that spin with the endless cap so rotation is unmistakably tactile
+    for (int f = 0; f < FLUTES; f += 3) {
+        const float a = angleRad + static_cast<float>(f) * (6.2831853f / static_cast<float>(FLUTES));
+        const float cs = std::cos(a);
+        const float sn = std::sin(a);
+        const float light = 0.08f + 0.14f * std::max(0.0f, -cs * 0.7f - sn * 0.7f);
+        g.setColour(juce::Colours::white.withAlpha(light));
+        g.drawLine(c.x + cs * (rTop + px(0.25f * s)), c.y + sn * (rTop + px(0.25f * s)),
+                   c.x + cs * (rSkirt - px(0.25f * s)), c.y + sn * (rSkirt - px(0.25f * s)), 0.85f);
+    }
+
+    juce::ColourGradient topGrad(juce::Colour(0xff313640), c.x - rTop * 0.8f, c.y - rTop * 0.8f,
+                                 juce::Colour(0xff14161a), c.x + rTop * 0.8f, c.y + rTop * 0.8f, false);
+    g.setGradientFill(topGrad);
+    g.fillEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f);
+
+    juce::ColourGradient rimHi(juce::Colours::white.withAlpha(0.32f), c.x - rTop, c.y - rTop,
+                               col::knobBevel.withAlpha(0.35f), c.x + rTop, c.y + rTop, false);
+    g.setGradientFill(rimHi);
+    g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, 1.15f);
+    paintCapCatchlight(g, c.x, c.y, rTop);
+
+    const float rDish = rTop * 0.68f;
+    g.setColour(juce::Colours::black.withAlpha(0.20f));
+    g.drawEllipse(c.x - rDish, c.y - rDish, rDish * 2.0f, rDish * 2.0f, 0.9f);
+}
+
+void drawRotatingEncoderCap(juce::Graphics &g, juce::Point<float> c, float s, float angleRad, float effScale)
+{
+    const float clampedScale = std::clamp(effScale, 0.5f, 4.0f);
+    auto &holder = RenderImageCaches::get();
+    auto &cache = holder.encoderCaps;
+
+    EncoderCapCache *entry = nullptr;
+    for (auto &e : cache) {
+        if (e.radiusScale > 0.0f && std::abs(e.radiusScale - s) < 0.005f
+            && std::abs(e.pixelScale - clampedScale) < 0.02f) {
+            entry = &e;
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        entry = &cache[holder.nextCapSlot++ % cache.size()];
+        entry->radiusScale = s;
+        entry->pixelScale = clampedScale;
+        entry->halfLogicalPx = std::ceil(px(6.85f * s) + 2.0f);
+        for (auto &img : entry->frames)
+            img = {};
+    }
+
+    // 18 flutes + 6 index notches give exact 6-fold rotational symmetry (period = 2*pi/6)
+    constexpr float kPeriod = 6.2831853f / 6.0f;
+    float wrapped = std::fmod(angleRad, kPeriod);
+    if (wrapped < 0.0f)
+        wrapped += kPeriod;
+    const int step = static_cast<int>(std::floor(wrapped * (static_cast<float>(EncoderCapCache::kSteps) / kPeriod)))
+                     & (EncoderCapCache::kSteps - 1);
+
+    auto &img = entry->frames[static_cast<size_t>(step)];
+    const float h = entry->halfLogicalPx;
+    if (!img.isValid()) {
+        const int side = std::max(1, static_cast<int>(std::ceil(h * 2.0f * clampedScale)));
+        img = juce::Image(juce::Image::ARGB, side, side, true);
+        juce::Graphics ig(img);
+        ig.addTransform(juce::AffineTransform::scale(clampedScale));
+        const float quantizedAngle = static_cast<float>(step) * (kPeriod / static_cast<float>(EncoderCapCache::kSteps));
+        renderRotatingEncoderCap(ig, {h, h}, s, quantizedAngle);
+    }
+
+    juce::Graphics::ScopedSaveState qs(g);
+    g.setColour(juce::Colours::white);
+    g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+    g.drawImage(img, juce::Rectangle<float>(c.x - h, c.y - h, h * 2.0f, h * 2.0f));
+}
+
 } // namespace
 
 void drawEncoderScaleMarks(juce::Graphics &g, juce::Point<float> centerMm, EncoderScale scale, float radiusScale)
@@ -153,18 +399,31 @@ void drawEncoderScaleMarks(juce::Graphics &g, juce::Point<float> centerMm, Encod
     if (scale == EncoderScale::None)
         return;
 
-    static const char *const S_0_10[8]  = {"0", "", "3", "", "6", "", "9", "10"};
+    const float rTextMm = 12.85f * radiusScale;
+    if (scale == EncoderScale::ZeroToTen) {
+        // Real Nord Lead 3 puts symmetric 0 / 5 / 10 marks at LED 0 (-135 deg), LED 7 (12:00), LED 14 (+135 deg)
+        static constexpr int kIdx[3] = {0, 7, 14};
+        static const char *const kLbl[3] = {"0", "5", "10"};
+        for (int i = 0; i < 3; ++i) {
+            const float ang = ledIndexAngleRad(kIdx[i]);
+            const float topTuck = (i == 1) ? (0.45f * radiusScale) : 0.0f;
+            const float tx = centerMm.x + std::sin(ang) * rTextMm;
+            const float ty = centerMm.y - std::cos(ang) * (rTextMm - topTuck);
+            drawLabel(g, kLbl[i], {tx, ty}, 1.62f * (0.92f + 0.08f * radiusScale), col::inkWhite.withAlpha(0.94f),
+                      Face::archivoCond, juce::Justification::centred, 8.2f);
+        }
+        return;
+    }
+
     static const char *const S_LFO[8]   = {"34s", "6s", "2s", "2Hz", "8Hz", "30Hz", "100", "540"};
     static const char *const S_ENV[8]   = {"0", "5m", "50m", ".3s", "1.5", "5s", "15s", "45s"};
     static const char *const S_FREQ[8]  = {"12", "45", "120", "300", "800", "2k", "6k", "20k"};
 
-    const char *const *labels = S_0_10;
-    if (scale == EncoderScale::LfoRate) labels = S_LFO;
+    const char *const *labels = S_LFO;
     if (scale == EncoderScale::EnvTime) labels = S_ENV;
     if (scale == EncoderScale::FilterFreq) labels = S_FREQ;
 
-    // 8 ticks evenly spaced every 2 LEDs (indices 0, 2, 4, 6, 8, 10, 12, 14 -> angles -126..+126 in 36 deg steps)
-    const float rTextMm = 12.85f * radiusScale;
+    // 8 ticks evenly spaced every 2 LEDs (indices 0, 2, 4, 6, 8, 10, 12, 14 across -135..+135 deg)
     for (int i = 0; i < 8; ++i) {
         const char *txt = labels[i];
         if (txt[0] == '\0')
@@ -178,63 +437,71 @@ void drawEncoderScaleMarks(juce::Graphics &g, juce::Point<float> centerMm, Encod
     }
 }
 
+int valToLedIdx(int val, RingColorClass colorClass) noexcept
+{
+    const int v = std::clamp(val, 0, 127);
+    if (colorClass == RingColorClass::BipolarCenterGreen) {
+        // Real Nord Lead 3 OS v1.20 bipolar LED table ($129380): ONLY 64 lights center LED 7 GREEN
+        static constexpr int kBip[14] = {8, 17, 26, 35, 45, 54, 63, 64, 73, 82, 91, 100, 109, 118};
+        for (int i = 0; i < 14; ++i) {
+            if (v <= kBip[i])
+                return i;
+        }
+        return 14;
+    }
+    // Real Nord Lead 3 OS v1.20 unipolar LED table ($12938E): ONLY 0 lights LED 0 GREEN, >=1 jumps to LED 1 RED
+    static constexpr int kUni[14] = {0, 10, 20, 30, 39, 49, 59, 68, 78, 88, 97, 107, 117, 126};
+    for (int i = 0; i < 14; ++i) {
+        if (v <= kUni[i])
+            return i;
+    }
+    return 14;
+}
+
+void drawEncoderBaseStatic(juce::Graphics &g, juce::Point<float> centerMm, float radiusScale)
+{
+    const auto c = pt(centerMm.x, centerMm.y);
+    const float effScale = static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor());
+    const auto &sprite = getEncoderBaseSprite(radiusScale, effScale);
+    const float h = sprite.halfLogicalPx;
+    juce::Graphics::ScopedSaveState qs(g);
+    g.setColour(juce::Colours::white);
+    g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+    g.drawImage(sprite.img, juce::Rectangle<float>(c.x - h, c.y - h, h * 2.0f, h * 2.0f));
+}
+
 void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
-                        RingColorClass colorClass, const RingState &state, float radiusScale)
+                        RingColorClass colorClass, const RingState &state,
+                        float radiusScale, bool basePrebaked)
 {
     const auto c = pt(centerMm.x, centerMm.y);
     const float s = radiusScale;
     const float rOuter = px(11.1f * s);
     const float chordY = c.y + px(8.45f * s);
 
-    // 1. Grounded bottom-right shadow cleanly clipped to collar bottom chord (never overlaps white label below!)
-    {
-        juce::Graphics::ScopedSaveState ss(g);
-        g.reduceClipRegion(juce::Rectangle<int>(
-            static_cast<int>(std::floor(c.x - rOuter - 2.0f)),
-            static_cast<int>(std::floor(c.y - rOuter - 2.0f)),
-            static_cast<int>(std::ceil(rOuter * 2.0f + 8.0f)),
-            static_cast<int>(std::ceil((chordY - (c.y - rOuter)) + px(0.9f)))));
-        g.setColour(juce::Colours::black.withAlpha(0.38f));
-        g.fillEllipse(c.x - rOuter + px(0.55f), c.y - rOuter + px(0.65f), rOuter * 2.0f, rOuter * 1.92f);
-    }
+    const float effScale = static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (!basePrebaked)
+        drawEncoderBaseStatic(g, centerMm, s);
 
-    // 2. Dark circular collar housing clipped at bottom horizontal chord (exact Rack 3 silhouette)
-    {
+    // Draw rotating 18-flute matte-black endless encoder cap (cached 16-angle tight sprite)
+    drawRotatingEncoderCap(g, c, s, state.capAngleRad, effScale);
+
+    if (state.hovered || state.locked) {
         juce::Graphics::ScopedSaveState ss(g);
         g.reduceClipRegion(juce::Rectangle<int>(
             static_cast<int>(std::floor(c.x - rOuter - 2.0f)),
             static_cast<int>(std::floor(c.y - rOuter - 2.0f)),
             static_cast<int>(std::ceil(rOuter * 2.0f + 4.0f)),
             static_cast<int>(std::ceil((chordY - (c.y - rOuter)) + 1.0f))));
-
-        // Outer beveled collar rim
-        juce::ColourGradient rimGrad(juce::Colour(0xff2c313a), c.x - rOuter, c.y - rOuter,
-                                     juce::Colour(0xff0b0d10), c.x + rOuter, c.y + rOuter, false);
-        g.setGradientFill(rimGrad);
-        g.fillEllipse(c.x - rOuter, c.y - rOuter, rOuter * 2.0f, rOuter * 2.0f);
-
-        // Recessed inner dark floor
-        const float rFloor = px(10.35f * s);
-        g.setColour(col::collarFloor);
-        g.fillEllipse(c.x - rFloor, c.y - rFloor, rFloor * 2.0f, rFloor * 2.0f);
-
-        // Hover / Lock subtle highlight rim
-        if (state.hovered || state.locked) {
-            g.setColour(state.locked ? col::amber.withAlpha(0.75f) : col::inkWhite.withAlpha(0.32f));
-            g.drawEllipse(c.x - rOuter + 0.7f, c.y - rOuter + 0.7f,
-                          rOuter * 2.0f - 1.4f, rOuter * 2.0f - 1.4f, 1.3f);
-        }
+        g.setColour(state.locked ? col::amber.withAlpha(0.75f) : col::inkWhite.withAlpha(0.32f));
+        g.drawEllipse(c.x - rOuter + 0.7f, c.y - rOuter + 0.7f,
+                      rOuter * 2.0f - 1.4f, rOuter * 2.0f - 1.4f, 1.3f);
     }
 
-    // Crisp bottom chord bevel edge
-    const float chordHalfW = std::sqrt(std::max(0.0f, rOuter * rOuter - (chordY - c.y) * (chordY - c.y)));
-    g.setColour(juce::Colour(0xff2b3038));
-    g.drawLine(c.x - chordHalfW, chordY, c.x + chordHalfW, chordY, 1.2f);
-
-    // 3. 15 Discrete Radial LED Bars at exact 18.0-degree steps (-126..+126 deg)
-    const int baseIdx = valToLedIdx(state.baseVal);
-    const int liveIdx = valToLedIdx(state.liveVal);
-    const int destIdx = valToLedIdx(std::clamp(state.baseVal + state.morphDelta, 0, 127));
+    // 2. Draw ONLY the lit radial LED bars (exact Nord Lead 3 OS v1.20 quantization)
+    const int baseIdx = valToLedIdx(state.baseVal, colorClass);
+    const int liveIdx = valToLedIdx(state.liveVal, colorClass);
+    const int destIdx = valToLedIdx(std::clamp(state.baseVal + state.morphDelta, 0, 127), colorClass);
     const int spanLo = std::min(baseIdx, destIdx);
     const int spanHi = std::max(baseIdx, destIdx);
 
@@ -243,11 +510,11 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
     const float barWOut = px(1.42f * s);
     const float barWIn = px(1.12f * s);
 
-    for (int i = 0; i < 15; ++i) {
+    auto drawLitBar = [&](int i, float bright, bool useGreen) {
         const float ang = ledIndexAngleRad(i);
         const float sn = std::sin(ang);
         const float cs = -std::cos(ang);
-        const float tx = -cs; // tangential perpendicular
+        const float tx = -cs;
         const float ty = sn;
 
         juce::Path bar;
@@ -257,46 +524,8 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
         bar.lineTo(c.x + sn * rLedIn + tx * barWIn * 0.5f, c.y + cs * rLedIn + ty * barWIn * 0.5f);
         bar.closeSubPath();
 
-        // Determine brightness & color class (exact Rack 3 hardware rules)
-        float bright = 0.0f;
-        bool useGreen = false;
-        if (state.morphAssign) {
-            if (state.morphDelta != 0) {
-                if (i == baseIdx) {
-                    bright = 1.0f;
-                    useGreen = (colorClass == RingColorClass::ZeroOffGreen && i == 0)
-                            || (colorClass == RingColorClass::BipolarCenterGreen && i == 7);
-                }
-                if (i == destIdx) {
-                    bright = 1.0f;
-                    useGreen = false;
-                }
-                if (i > spanLo && i < spanHi && bright == 0.0f) {
-                    bright = 0.68f;
-                    useGreen = false;
-                }
-            }
-        }
-        if (!state.morphAssign) {
-            if (i == liveIdx) {
-                bright = 1.0f;
-                useGreen = (colorClass == RingColorClass::ZeroOffGreen && i == 0)
-                        || (colorClass == RingColorClass::BipolarCenterGreen && i == 7);
-            }
-        }
-
-        // Unlit translucent recess
-        g.setColour(col::ledPocket);
-        g.fillPath(bar);
-        if (bright <= 0.01f) {
-            g.setColour(col::ledOff);
-            g.fillPath(bar);
-            continue;
-        }
-
         const juce::Colour body = useGreen ? col::ledGreen : col::ledRed;
         const juce::Colour core = useGreen ? col::ledGreenCore : col::ledRedCore;
-
         const float rMid = 0.5f * (rLedIn + rLedOut);
         const float lx = c.x + sn * rMid;
         const float ly = c.y + cs * rMid;
@@ -305,68 +534,37 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
             const float glowD = px(bright > 0.8f ? 5.4f : 4.2f);
             paintLedBloom(g, lx, ly, glowD, useGreen ? BloomTint::Green : BloomTint::Red, 0.92f * bright);
         }
-
         g.setColour(body.withAlpha(bright));
         g.fillPath(bar);
-
         if (bright > 0.5f) {
-            // Hot luminous center filament
             g.setColour(core.withAlpha(0.85f * bright));
             g.drawLine(c.x + sn * (rLedIn + 1.2f), c.y + cs * (rLedIn + 1.2f),
                        c.x + sn * (rLedOut - 1.2f), c.y + cs * (rLedOut - 1.2f), 1.6f);
         }
+    };
+
+    if (!state.morphAssign) {
+        const bool useGreen = (colorClass == RingColorClass::ZeroOffGreen && liveIdx == 0)
+                           || (colorClass == RingColorClass::BipolarCenterGreen && liveIdx == 7);
+        drawLitBar(liveIdx, 1.0f, useGreen);
+        return;
     }
-
-    // 4. Fluted Matte-Black Endless Encoder Cap (18 scallops with crisp specular rim definition)
-    const float rSkirt = px(6.85f * s);
-    const float rTop = px(5.35f * s);
-
-    // Cap drop shadow onto recessed floor
-    g.setColour(juce::Colours::black.withAlpha(0.65f));
-    g.fillEllipse(c.x - rSkirt + px(0.55f * s), c.y - rSkirt + px(0.75f * s), rSkirt * 2.0f, rSkirt * 2.0f);
-
-    // 18-flute scalloped skirt path
-    juce::Path skirt;
-    constexpr int FLUTES = 18;
-    constexpr int STEPS = FLUTES * 4;
-    for (int i = 0; i <= STEPS; ++i) {
-        const float a = static_cast<float>(i) * (6.2831853f / static_cast<float>(STEPS));
-        const float wave = std::cos(static_cast<float>(FLUTES) * a);
-        const float rad = rSkirt - px(0.34f * s) * (0.5f - 0.5f * wave);
-        const float x = c.x + std::cos(a) * rad;
-        const float y = c.y + std::sin(a) * rad;
-        if (i == 0) skirt.startNewSubPath(x, y);
-        if (i > 0) skirt.lineTo(x, y);
+    if (state.morphDelta == 0)
+        return;
+    for (int i = spanLo; i <= spanHi; ++i) {
+        float bright = 0.68f;
+        bool useGreen = false;
+        if (i == baseIdx) {
+            bright = 1.0f;
+            useGreen = (colorClass == RingColorClass::ZeroOffGreen && i == 0)
+                    || (colorClass == RingColorClass::BipolarCenterGreen && i == 7);
+        }
+        if (i == destIdx) {
+            bright = 1.0f;
+            useGreen = false;
+        }
+        drawLitBar(i, bright, useGreen);
     }
-    skirt.closeSubPath();
-
-    juce::ColourGradient skirtGrad(juce::Colour(0xff343943), c.x - rSkirt, c.y - rSkirt,
-                                   juce::Colour(0xff0b0c0e), c.x + rSkirt, c.y + rSkirt, false);
-    g.setGradientFill(skirtGrad);
-    g.fillPath(skirt);
-    // Subtle specular metallic sheen catching the scalloped flute peaks
-    juce::ColourGradient fluteHi(juce::Colours::white.withAlpha(0.18f), c.x - rSkirt, c.y - rSkirt,
-                                 juce::Colours::black.withAlpha(0.28f), c.x + rSkirt, c.y + rSkirt, false);
-    g.setGradientFill(fluteHi);
-    g.strokePath(skirt, juce::PathStrokeType(0.95f));
-
-    // Chamfered matte elastomer top cap face
-    juce::ColourGradient topGrad(juce::Colour(0xff313640), c.x - rTop * 0.8f, c.y - rTop * 0.8f,
-                                 juce::Colour(0xff14161a), c.x + rTop * 0.8f, c.y + rTop * 0.8f, false);
-    g.setGradientFill(topGrad);
-    g.fillEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f);
-
-    // Crisp specular top-left rim sheen
-    juce::ColourGradient rimHi(juce::Colours::white.withAlpha(0.32f), c.x - rTop, c.y - rTop,
-                               col::knobBevel.withAlpha(0.35f), c.x + rTop, c.y + rTop, false);
-    g.setGradientFill(rimHi);
-    g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, 1.15f);
-    paintCapCatchlight(g, c.x, c.y, rTop);
-
-    // Inner subtle matte grip dish
-    const float rDish = rTop * 0.68f;
-    g.setColour(juce::Colours::black.withAlpha(0.20f));
-    g.drawEllipse(c.x - rDish, c.y - rDish, rDish * 2.0f, rDish * 2.0f, 0.9f);
 }
 
 void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float norm01,
@@ -404,13 +602,14 @@ void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float no
     g.setColour(juce::Colours::black.withAlpha(0.45f));
     g.fillEllipse(c.x - rBase + px(0.5f), c.y - rBase + px(0.75f), rBase * 2.0f, rBase * 2.0f);
 
-    // Fluted skirt
+    // Fluted skirt rotating with potentiometer travel (-135..+135 deg)
+    const float ang = (-135.0f + 270.0f * std::clamp(norm01, 0.0f, 1.0f)) * DEG2RAD;
     juce::Path skirt;
     constexpr int FLUTES = 14;
     constexpr int STEPS = FLUTES * 4;
     for (int s = 0; s <= STEPS; ++s) {
-        const float a = static_cast<float>(s) * (6.2831853f / static_cast<float>(STEPS));
-        const float rad = rBase - px(0.28f) * (0.5f - 0.5f * std::cos(static_cast<float>(FLUTES) * a));
+        const float a = ang + static_cast<float>(s) * (6.2831853f / static_cast<float>(STEPS));
+        const float rad = rBase - px(0.28f) * (0.5f - 0.5f * std::cos(static_cast<float>(FLUTES) * (a - ang)));
         const float x = c.x + std::cos(a) * rad;
         const float y = c.y + std::sin(a) * rad;
         if (s == 0) skirt.startNewSubPath(x, y);
@@ -434,7 +633,6 @@ void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float no
     g.drawEllipse(c.x - rTop, c.y - rTop, rTop * 2.0f, rTop * 2.0f, locked ? 1.5f : 1.0f);
 
     // Crisp white pointer stripe running from center across top and down chamfer (muted when bypassed)
-    const float ang = (-135.0f + 270.0f * std::clamp(norm01, 0.0f, 1.0f)) * DEG2RAD;
     const float sn = std::sin(ang);
     const float cs = -std::cos(ang);
     g.setColour(dimmed ? juce::Colour(0xff6a707b) : juce::Colour(0xfff4f6f8));
@@ -585,7 +783,6 @@ void drawSculptedButton(juce::Graphics &g, juce::Point<float> centerMm, ButtonSt
     const auto outer = rectMm(mm.getX(), mm.getY(), mm.getWidth(), mm.getHeight());
     const float rad = std::min(outer.getWidth(), outer.getHeight()) * 0.42f;
 
-    // Grounded dark bezel pocket
     g.setColour(col::btnBezel);
     g.fillRoundedRectangle(outer.expanded(px(0.45f)), rad + 1.5f);
 
@@ -620,7 +817,6 @@ void drawSculptedButton(juce::Graphics &g, juce::Point<float> centerMm, ButtonSt
                       cap.getWidth() * 0.76f, cap.getHeight() * 0.62f);
     }
 
-    // Subtle specular stadium crown highlight
     g.setColour(juce::Colours::white.withAlpha(style == ButtonStyle::LightGreyV ? 0.55f : 0.22f));
     g.drawRoundedRectangle(cap.reduced(0.6f), rad, 0.95f);
 
@@ -668,63 +864,87 @@ void drawGreenLcd(juce::Graphics &g, juce::Rectangle<float> bezelMm,
     g.setColour(juce::Colour(0xff141812));
     g.fillRoundedRectangle(gasket.expanded(px(1.1f)), px(1.0f));
 
-    juce::ColourGradient glassGrad(col::lcdGlassTop, gasket.getX(), gasket.getY(),
-                                   col::lcdGlassBot, gasket.getX(), gasket.getBottom(), false);
-    g.setGradientFill(glassGrad);
-    g.fillRoundedRectangle(gasket, px(0.7f));
+    // Cache the 1,280-dot glass interior so unchanged LCD text blits in ~0.04 ms instead of 5.4 ms
+    auto &cache = RenderImageCaches::get().lcdGlass;
+    const float effScale = std::clamp(static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor()), 0.5f, 4.0f);
+    if (!cache.img.isValid() || cache.l1 != line1 || cache.l2 != line2
+        || std::abs(cache.w - gasket.getWidth()) > 0.25f
+        || std::abs(cache.h - gasket.getHeight()) > 0.25f
+        || std::abs(cache.scale - effScale) > 0.02f) {
+        cache.l1 = line1;
+        cache.l2 = line2;
+        cache.w = gasket.getWidth();
+        cache.h = gasket.getHeight();
+        cache.scale = effScale;
+        const int iw = std::max(1, static_cast<int>(std::ceil(cache.w * effScale)));
+        const int ih = std::max(1, static_cast<int>(std::ceil(cache.h * effScale)));
+        cache.img = juce::Image(juce::Image::RGB, iw, ih, false);
+        juce::Graphics ig(cache.img);
+        ig.addTransform(juce::AffineTransform::scale(effScale));
+        ig.fillAll(juce::Colour(0xff141812));
+        const juce::Rectangle<float> localGlass(0.0f, 0.0f, cache.w, cache.h);
 
-    // Inner top bezel shadow cast onto green glass
-    g.setColour(juce::Colours::black.withAlpha(0.28f));
-    g.fillRect(gasket.getX(), gasket.getY(), gasket.getWidth(), px(0.9f));
-    g.fillRect(gasket.getX(), gasket.getY(), px(0.7f), gasket.getHeight());
+        juce::ColourGradient glassGrad(col::lcdGlassTop, 0.0f, 0.0f, col::lcdGlassBot, 0.0f, cache.h, false);
+        ig.setGradientFill(glassGrad);
+        ig.fillRoundedRectangle(localGlass, px(0.7f));
 
-    // 2 x 16 dot-matrix character grid via LcdFont.h
-    const auto textArea = gasket.reduced(px(2.4f), px(1.9f));
-    const float cellW = textArea.getWidth() / 16.0f;
-    const float rowH = textArea.getHeight() * 0.48f;
-    const float cellH = rowH * 0.88f;
+        ig.setColour(juce::Colours::black.withAlpha(0.28f));
+        ig.fillRect(0.0f, 0.0f, cache.w, px(0.9f));
+        ig.fillRect(0.0f, 0.0f, px(0.7f), cache.h);
 
-    auto pad16 = [](const juce::String &s) {
-        juce::String out = s.substring(0, 16);
-        while (out.length() < 16)
-            out += ' ';
-        return out;
-    };
-    const juce::String l1 = pad16(line1);
-    const juce::String l2 = pad16(line2);
+        const auto textArea = localGlass.reduced(px(2.4f), px(1.9f));
+        const float cellW = textArea.getWidth() / 16.0f;
+        const float rowH = textArea.getHeight() * 0.48f;
+        const float cellH = rowH * 0.88f;
 
-    const float dotPitchX = (cellW * 0.86f) / 5.0f;
-    const float dotPitchY = cellH / 8.0f;
-    const float dotSz = std::max(1.0f, std::min(dotPitchX, dotPitchY) * 0.78f);
+        auto pad16 = [](const juce::String &s) {
+            juce::String out = s.substring(0, 16);
+            while (out.length() < 16)
+                out += ' ';
+            return out;
+        };
+        const juce::String l1 = pad16(line1);
+        const juce::String l2 = pad16(line2);
 
-    for (int row = 0; row < 2; ++row) {
-        const juce::String &line = (row == 0) ? l1 : l2;
-        const float ry = textArea.getY() + (row == 0 ? 0.0f : (textArea.getHeight() - cellH));
-        for (int colIdx = 0; colIdx < 16; ++colIdx) {
-            const float cx = textArea.getX() + static_cast<float>(colIdx) * cellW + cellW * 0.07f;
-            const uint32_t ch = static_cast<uint32_t>(static_cast<unsigned char>(line[colIdx]));
-            const auto *glyph = lcdfont::glyph(ch);
-            for (int gy = 0; gy < 8; ++gy) {
-                const uint8_t bits = glyph[gy];
-                for (int gx = 0; gx < 5; ++gx) {
-                    const bool on = ((bits >> (4 - gx)) & 1U) != 0;
-                    g.setColour(on ? col::lcdPixelOn : col::lcdPixelOff.withAlpha(0.32f));
-                    g.fillRect(cx + static_cast<float>(gx) * dotPitchX,
-                               ry + static_cast<float>(gy) * dotPitchY, dotSz, dotSz);
+        const float dotPitchX = (cellW * 0.86f) / 5.0f;
+        const float dotPitchY = cellH / 8.0f;
+        const float dotSz = std::max(1.0f, std::min(dotPitchX, dotPitchY) * 0.78f);
+
+        for (int row = 0; row < 2; ++row) {
+            const juce::String &line = (row == 0) ? l1 : l2;
+            const float ry = textArea.getY() + (row == 0 ? 0.0f : (textArea.getHeight() - cellH));
+            for (int colIdx = 0; colIdx < 16; ++colIdx) {
+                const float cx = textArea.getX() + static_cast<float>(colIdx) * cellW + cellW * 0.07f;
+                const uint32_t ch = static_cast<uint32_t>(static_cast<unsigned char>(line[colIdx]));
+                const auto *glyph = lcdfont::glyph(ch);
+                for (int gy = 0; gy < 8; ++gy) {
+                    const uint8_t bits = glyph[gy];
+                    for (int gx = 0; gx < 5; ++gx) {
+                        const bool on = ((bits >> (4 - gx)) & 1U) != 0;
+                        ig.setColour(on ? col::lcdPixelOn : col::lcdPixelOff.withAlpha(0.32f));
+                        ig.fillRect(cx + static_cast<float>(gx) * dotPitchX,
+                                    ry + static_cast<float>(gy) * dotPitchY, dotSz, dotSz);
+                    }
                 }
             }
         }
+
+        juce::Path glare;
+        glare.startNewSubPath(0.0f, 0.0f);
+        glare.lineTo(cache.w * 0.42f, 0.0f);
+        glare.lineTo(cache.w * 0.20f, cache.h);
+        glare.lineTo(0.0f, cache.h);
+        glare.closeSubPath();
+        ig.setColour(juce::Colours::white.withAlpha(0.065f));
+        ig.fillPath(glare);
     }
 
-    // Subtle diagonal glass glare
-    juce::Path glare;
-    glare.startNewSubPath(gasket.getX(), gasket.getY());
-    glare.lineTo(gasket.getX() + gasket.getWidth() * 0.42f, gasket.getY());
-    glare.lineTo(gasket.getX() + gasket.getWidth() * 0.20f, gasket.getBottom());
-    glare.lineTo(gasket.getX(), gasket.getBottom());
-    glare.closeSubPath();
-    g.setColour(juce::Colours::white.withAlpha(0.065f));
-    g.fillPath(glare);
+    {
+        juce::Graphics::ScopedSaveState qs(g);
+        g.setColour(juce::Colours::white);
+        g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        g.drawImage(cache.img, gasket);
+    }
 }
 
 void drawPitch7Seg(juce::Graphics &g, juce::Rectangle<float> winMm, const juce::String &text)
@@ -1018,104 +1238,127 @@ juce::Rectangle<float> keybedBlackKeyRectPx(juce::Rectangle<float> keybedPx, int
 
 void drawPlayableKeybed(juce::Graphics &g, juce::Rectangle<float> keybedPx, uint64_t heldLo, uint64_t heldHi)
 {
-    const float wkW = keybedPx.getWidth() / static_cast<float>(kKeybedNumWhite);
-    auto isHeld = [&](int midi) -> bool {
-        return (midi < 64) ? ((heldLo & (1ULL << midi)) != 0)
-                           : ((heldHi & (1ULL << (midi - 64))) != 0);
-    };
+    auto &cache = RenderImageCaches::get().keybed;
+    const float effScale = std::clamp(static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor()), 0.5f, 4.0f);
+    const bool hit = cache.img.isValid() && cache.heldLo == heldLo && cache.heldHi == heldHi
+                  && std::abs(cache.w - keybedPx.getWidth()) < 0.25f
+                  && std::abs(cache.h - keybedPx.getHeight()) < 0.25f
+                  && std::abs(cache.scale - effScale) < 0.02f;
+    if (!hit) {
+        cache.heldLo = heldLo;
+        cache.heldHi = heldHi;
+        cache.w = keybedPx.getWidth();
+        cache.h = keybedPx.getHeight();
+        cache.scale = effScale;
+        const int iw = std::max(1, static_cast<int>(std::ceil(cache.w * effScale)));
+        const int ih = std::max(1, static_cast<int>(std::ceil(cache.h * effScale)));
+        cache.img = juce::Image(juce::Image::RGB, iw, ih, false);
+        juce::Graphics ig(cache.img);
+        ig.addTransform(juce::AffineTransform::scale(effScale));
+        ig.fillAll(juce::Colour(0xff0a0b0e));
+        const juce::Rectangle<float> localKb(0.0f, 0.0f, cache.w, cache.h);
+        const float wkW = localKb.getWidth() / static_cast<float>(kKeybedNumWhite);
+        auto isHeld = [&](int midi) -> bool {
+            return (midi < 64) ? ((heldLo & (1ULL << midi)) != 0)
+                               : ((heldHi & (1ULL << (midi - 64))) != 0);
+        };
 
-    static constexpr auto kKeyIndices = makeIndexArray(std::make_index_sequence<kKeybedNumKeys>{});
+        static constexpr auto kKeyIndices = makeIndexArray(std::make_index_sequence<kKeybedNumKeys>{});
 
-    // 1. Sculpted semi-weighted warm-ivory white keys
-    int whiteIdx = 0;
-    std::for_each(kKeyIndices.begin(), kKeyIndices.end(), [&](uint32_t i) {
-        const int note = kKeybedFirstMidi + static_cast<int>(i);
-        if (kKeybedBlack[static_cast<size_t>(note % 12)])
-            return;
+        int whiteIdx = 0;
+        std::for_each(kKeyIndices.begin(), kKeyIndices.end(), [&](uint32_t i) {
+            const int note = kKeybedFirstMidi + static_cast<int>(i);
+            if (kKeybedBlack[static_cast<size_t>(note % 12)])
+                return;
 
-        const bool held = isHeld(note);
-        const juce::Rectangle<float> r(keybedPx.getX() + static_cast<float>(whiteIdx) * wkW + 0.5f,
-                                       keybedPx.getY(), wkW - 1.2f, keybedPx.getHeight());
-        const juce::Colour topC(held ? 0xffeae2da : 0xfffdfbf6);
-        const juce::Colour midC(held ? 0xffdfd5cb : 0xfff3efe5);
-        const juce::Colour botC(held ? 0xffc8bcb2 : 0xffddd7c9);
+            const bool held = isHeld(note);
+            const juce::Rectangle<float> r(static_cast<float>(whiteIdx) * wkW + 0.5f, 0.0f, wkW - 1.2f, localKb.getHeight());
+            const juce::Colour topC(held ? 0xffeae2da : 0xfffdfbf6);
+            const juce::Colour midC(held ? 0xffdfd5cb : 0xfff3efe5);
+            const juce::Colour botC(held ? 0xffc8bcb2 : 0xffddd7c9);
 
-        juce::ColourGradient kg(topC, r.getX(), r.getY(), botC, r.getX(), r.getBottom(), false);
-        kg.addColour(0.84, midC);
-        g.setGradientFill(kg);
-        g.fillRoundedRectangle(r, 2.8f);
+            juce::ColourGradient kg(topC, r.getX(), r.getY(), botC, r.getX(), r.getBottom(), false);
+            kg.addColour(0.84, midC);
+            ig.setGradientFill(kg);
+            ig.fillRoundedRectangle(r, 2.8f);
 
-        g.setColour(juce::Colours::white.withAlpha(held ? 0.14f : 0.36f));
-        g.drawLine(r.getX() + 1.0f, r.getY() + 2.0f, r.getX() + 1.0f, r.getBottom() - 4.0f, 0.85f);
+            ig.setColour(juce::Colours::white.withAlpha(held ? 0.14f : 0.36f));
+            ig.drawLine(r.getX() + 1.0f, r.getY() + 2.0f, r.getX() + 1.0f, r.getBottom() - 4.0f, 0.85f);
 
-        g.setColour(juce::Colour(0xff23252a).withAlpha(0.55f));
-        g.drawRoundedRectangle(r, 2.8f, 0.75f);
+            ig.setColour(juce::Colour(0xff23252a).withAlpha(0.55f));
+            ig.drawRoundedRectangle(r, 2.8f, 0.75f);
 
-        if (held) {
-            juce::ColourGradient pressGlow(col::chassisRed.withAlpha(0.18f), r.getX(), r.getBottom() - 42.0f,
-                                           col::ledRed.withAlpha(0.0f), r.getX(), r.getY() + 12.0f, false);
-            g.setGradientFill(pressGlow);
-            g.fillRoundedRectangle(r, 2.8f);
-            g.setColour(col::ledRed.withAlpha(0.88f));
-            g.fillRoundedRectangle(r.getX() + 4.0f, r.getBottom() - 7.5f, r.getWidth() - 8.0f, 3.4f, 1.6f);
-        }
+            if (held) {
+                juce::ColourGradient pressGlow(col::chassisRed.withAlpha(0.18f), r.getX(), r.getBottom() - 42.0f,
+                                               col::ledRed.withAlpha(0.0f), r.getX(), r.getY() + 12.0f, false);
+                ig.setGradientFill(pressGlow);
+                ig.fillRoundedRectangle(r, 2.8f);
+                ig.setColour(col::ledRed.withAlpha(0.88f));
+                ig.fillRoundedRectangle(r.getX() + 4.0f, r.getBottom() - 7.5f, r.getWidth() - 8.0f, 3.4f, 1.6f);
+            }
 
-        if (note % 12 == 0) {
-            const int oct = (note / 12) - 1;
-            g.setFont(makeFont(Face::mono, 10.0f));
-            g.setColour(held ? col::chassisRed : juce::Colour(0xff6b655c));
-            g.drawText("C" + juce::String(oct),
-                       juce::Rectangle<float>(r.getX(), r.getBottom() - 25.0f, r.getWidth(), 14.0f),
-                       juce::Justification::centred, false);
-        }
-        ++whiteIdx;
-    });
-
-    // Overhang cast shadow along top of white keys
-    juce::ColourGradient topShadow(juce::Colours::black.withAlpha(0.50f), 0.0f, keybedPx.getY(),
-                                   juce::Colours::transparentBlack, 0.0f, keybedPx.getY() + 16.0f, false);
-    g.setGradientFill(topShadow);
-    g.fillRect(keybedPx.getX(), keybedPx.getY(), keybedPx.getWidth(), 16.0f);
-
-    // 2. Sculpted beveled ebony black keys with authentic Fatar offsets
-    whiteIdx = 0;
-    std::for_each(kKeyIndices.begin(), kKeyIndices.end(), [&](uint32_t i) {
-        const int keyIdx = static_cast<int>(i);
-        const int note = kKeybedFirstMidi + keyIdx;
-        if (!kKeybedBlack[static_cast<size_t>(note % 12)]) {
+            if (note % 12 == 0) {
+                const int oct = (note / 12) - 1;
+                ig.setFont(makeFont(Face::mono, 10.0f));
+                ig.setColour(held ? col::chassisRed : juce::Colour(0xff6b655c));
+                ig.drawText("C" + juce::String(oct),
+                            juce::Rectangle<float>(r.getX(), r.getBottom() - 25.0f, r.getWidth(), 14.0f),
+                            juce::Justification::centred, false);
+            }
             ++whiteIdx;
-            return;
-        }
+        });
 
-        const bool held = isHeld(note);
-        const juce::Rectangle<float> r = keybedBlackKeyRectPx(keybedPx, keyIdx, whiteIdx);
+        juce::ColourGradient topShadow(juce::Colours::black.withAlpha(0.50f), 0.0f, 0.0f,
+                                       juce::Colours::transparentBlack, 0.0f, 16.0f, false);
+        ig.setGradientFill(topShadow);
+        ig.fillRect(0.0f, 0.0f, localKb.getWidth(), 16.0f);
 
-        g.setColour(juce::Colours::black.withAlpha(held ? 0.36f : 0.60f));
-        g.fillRoundedRectangle(r.translated(held ? 1.5f : 3.2f, held ? 2.5f : 4.5f), 2.8f);
+        whiteIdx = 0;
+        std::for_each(kKeyIndices.begin(), kKeyIndices.end(), [&](uint32_t i) {
+            const int keyIdx = static_cast<int>(i);
+            const int note = kKeybedFirstMidi + keyIdx;
+            if (!kKeybedBlack[static_cast<size_t>(note % 12)]) {
+                ++whiteIdx;
+                return;
+            }
 
-        juce::ColourGradient bg(juce::Colour(held ? 0xff46161b : 0xff2c303a), r.getX(), r.getY(),
-                                juce::Colour(held ? 0xff22090c : 0xff0d0f14), r.getX(), r.getBottom(), false);
-        bg.addColour(0.75, juce::Colour(held ? 0xff321014 : 0xff161920));
-        g.setGradientFill(bg);
-        g.fillRoundedRectangle(r, 2.6f);
+            const bool held = isHeld(note);
+            const juce::Rectangle<float> r = keybedBlackKeyRectPx(localKb, keyIdx, whiteIdx);
 
-        const juce::Rectangle<float> topFace = r.reduced(3.4f, 0.0f).withTrimmedTop(2.0f).withTrimmedBottom(12.0f);
-        juce::ColourGradient topG(juce::Colour(held ? 0xff5a1d24 : 0xff3b404c), topFace.getX(), topFace.getY(),
-                                  juce::Colour(held ? 0xff381217 : 0xff1f222a), topFace.getX(), topFace.getBottom(), false);
-        g.setGradientFill(topG);
-        g.fillRoundedRectangle(topFace, 1.8f);
+            ig.setColour(juce::Colours::black.withAlpha(held ? 0.36f : 0.60f));
+            ig.fillRoundedRectangle(r.translated(held ? 1.5f : 3.2f, held ? 2.5f : 4.5f), 2.8f);
 
-        g.setColour(juce::Colours::white.withAlpha(held ? 0.14f : 0.24f));
-        g.drawHorizontalLine(static_cast<int>(r.getBottom() - 10.5f), r.getX() + 4.0f, r.getRight() - 4.0f);
+            juce::ColourGradient bg(juce::Colour(held ? 0xff46161b : 0xff2c303a), r.getX(), r.getY(),
+                                    juce::Colour(held ? 0xff22090c : 0xff0d0f14), r.getX(), r.getBottom(), false);
+            bg.addColour(0.75, juce::Colour(held ? 0xff321014 : 0xff161920));
+            ig.setGradientFill(bg);
+            ig.fillRoundedRectangle(r, 2.6f);
 
-        if (held) {
-            g.setColour(col::ledRed.withAlpha(0.92f));
-            g.fillRoundedRectangle(r.getX() + 4.5f, r.getBottom() - 6.8f, r.getWidth() - 9.0f, 2.8f, 1.3f);
-        }
+            const juce::Rectangle<float> topFace = r.reduced(3.4f, 0.0f).withTrimmedTop(2.0f).withTrimmedBottom(12.0f);
+            juce::ColourGradient topG(juce::Colour(held ? 0xff5a1d24 : 0xff3b404c), topFace.getX(), topFace.getY(),
+                                      juce::Colour(held ? 0xff381217 : 0xff1f222a), topFace.getX(), topFace.getBottom(), false);
+            ig.setGradientFill(topG);
+            ig.fillRoundedRectangle(topFace, 1.8f);
 
-        g.setColour(juce::Colours::black.withAlpha(0.88f));
-        g.drawRoundedRectangle(r, 2.6f, 0.9f);
-    });
+            ig.setColour(juce::Colours::white.withAlpha(held ? 0.14f : 0.24f));
+            ig.drawHorizontalLine(static_cast<int>(r.getBottom() - 10.5f), r.getX() + 4.0f, r.getRight() - 4.0f);
+
+            if (held) {
+                ig.setColour(col::ledRed.withAlpha(0.92f));
+                ig.fillRoundedRectangle(r.getX() + 4.5f, r.getBottom() - 6.8f, r.getWidth() - 9.0f, 2.8f, 1.3f);
+            }
+
+            ig.setColour(juce::Colours::black.withAlpha(0.88f));
+            ig.drawRoundedRectangle(r, 2.6f, 0.9f);
+        });
+    }
+
+    {
+        juce::Graphics::ScopedSaveState qs(g);
+        g.setColour(juce::Colours::white);
+        g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        g.drawImage(cache.img, keybedPx);
+    }
 }
 
 } // namespace nl3ui

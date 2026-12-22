@@ -491,6 +491,30 @@ std::string formatParamValue(int id, int val, const Program *prog)
     case P_BEND_UP:
         std::snprintf(buf, sizeof(buf), "%d st", std::clamp(val, 0, 12));
         return buf;
+    case P_LFO1_AMT:
+    case P_LFO2_AMT:
+    case P_MENV_AMT:
+    case P_FENV_AMT:
+    case P_OSCMOD_AMT:
+    case P_FILT_RES:
+    case P_AENV_SUS:
+    case P_FENV_SUS:
+    case P_OSC1_SHAPE:
+    case P_OSC2_SHAPE:
+    case P_OSCMIX:
+    case P_FILT_DIST:
+    case P_GLIDE_RATE:
+    case P_NL3_UNISON_DETUNE:
+    case P_NL2_UNISON_DETUNE:
+    case P_MASTER_VOL: {
+        // Real Nord Lead 3 OS v1.20 0.00..9.92 / 10.0 formatting (ROM $10995E): val >= 1 never reads 0.00
+        const int v = std::clamp(val, 0, 127);
+        if (v >= 127)
+            return "10.0";
+        const int scaled = (v * 1000) / 127;
+        std::snprintf(buf, sizeof(buf), "%d.%02d", scaled / 100, scaled % 100);
+        return buf;
+    }
     default:
         break;
     }

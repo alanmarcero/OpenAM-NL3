@@ -68,6 +68,11 @@ private:
     {
         double ic1 = 0.0;
         double ic2 = 0.0;
+        double cachedG = -1.0;
+        double cachedK = -1.0;
+        double a1 = 1.0;
+        double a2 = 0.0;
+        double a3 = 0.0;
 
         void reset() noexcept
         {
@@ -75,18 +80,27 @@ private:
             ic2 = 0.0;
         }
 
+        void prepareCoeffs(double g, double k) noexcept
+        {
+            if (g == cachedG && k == cachedK)
+                return;
+            cachedG = g;
+            cachedK = k;
+            a1 = 1.0 / (1.0 + g * (g + k));
+            a2 = g * a1;
+            a3 = g * a2;
+        }
+
         struct Out { double lp, bp, hp, notch; };
 
         Out step(double x, double g, double k) noexcept
         {
-            const double a1 = 1.0 / (1.0 + g * (g + k));
-            const double a2 = g * a1;
-            const double a3 = g * a2;
+            prepareCoeffs(g, k);
             const double v3 = x - ic2;
             const double v1 = a1 * ic1 + a2 * v3;
             const double v2 = ic2 + a2 * ic1 + a3 * v3;
-            ic1 = flushDn(2.0 * v1 - ic1);
-            ic2 = flushDn(2.0 * v2 - ic2);
+            ic1 = 2.0 * v1 - ic1;
+            ic2 = 2.0 * v2 - ic2;
             const double hp = x - k * v1 - v2;
             return {v2, v1, hp, hp + v2};
         }
@@ -96,9 +110,7 @@ private:
         {
             const double drive = 1.0 + 9.0 * dist01 * dist01;
             const double drivenIn = (dist01 > 0.001) ? (tables::fastTanh(x * drive) / tables::fastTanh(drive)) : x;
-            const double a1 = 1.0 / (1.0 + g * (g + k));
-            const double a2 = g * a1;
-            const double a3 = g * a2;
+            prepareCoeffs(g, k);
             const double v3 = drivenIn - ic2;
             const double v1 = a1 * ic1 + a2 * v3;
             const double v2 = ic2 + a2 * ic1 + a3 * v3;
@@ -281,8 +293,6 @@ private:
         const double y2 = stage(y1, ladG2_, ladder_[1], classicMode);
         const double y3 = stage(y2, ladG2_, ladder_[2], classicMode);
         const double y4 = stage(y3, ladG4_, ladder_[3], classicMode);
-        for (double &s : ladder_)
-            s = flushDn(s);
         return classicMode ? (0.14 * y2 + 0.86 * y4) : y4;
     }
 

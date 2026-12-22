@@ -31,7 +31,11 @@ struct RingState
     int morphDelta = 0;      // -127..+127 when morphAssign == true
     bool hovered = false;
     bool locked = false;
+    float capAngleRad = 0.0f; // continuous endless encoder cap rotation angle
 };
+
+// Exact Nord Lead 3 OS v1.20 15-LED ring quantization (ROM $12938E / $129380)
+int valToLedIdx(int val, RingColorClass colorClass = RingColorClass::ZeroOffGreen) noexcept;
 
 enum class ButtonStyle : uint8_t
 {
@@ -42,12 +46,14 @@ enum class ButtonStyle : uint8_t
     CompactH       // 7.2 x 4.4 mm (sub-toolbar & Bank/Prev/Next)
 };
 
-// Static radial scale ticks drawn onto cached background around each 15-LED collar
+// Static radial scale ticks & static collar base drawn onto cached background around each 15-LED collar
 void drawEncoderScaleMarks(juce::Graphics &g, juce::Point<float> centerMm, EncoderScale scale, float radiusScale = 1.0f);
+void drawEncoderBaseStatic(juce::Graphics &g, juce::Point<float> centerMm, float radiusScale = 1.0f);
 
 // Signature 24.9 mm 15-LED circular collar + fluted matte-black endless encoder cap
 void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
-                        RingColorClass colorClass, const RingState &state, float radiusScale = 1.0f);
+                        RingColorClass colorClass, const RingState &state,
+                        float radiusScale = 1.0f, bool basePrebaked = false);
 
 // Top-row 11.6 mm fluted performance pot with white pointer stripe (optional Master Level curved wedge)
 void drawTopPointerKnob(juce::Graphics &g, juce::Point<float> centerMm, float norm01,

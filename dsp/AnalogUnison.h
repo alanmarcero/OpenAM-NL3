@@ -38,6 +38,7 @@ struct StackBody
     double amount = 0.0, powerRatio = 1.0;
     double band = 0.0, low = 0.0, k = 0.0, inv = 0.0;
     double gain = 0.0, target = 0.0, slew = 0.0;
+    double cachedHz = -1.0, cachedInvSr = -1.0, cachedStrength = -1.0, cachedPower = -1.0;
 
     // Preserve the existing tapered voice weights above the fundamental.
     // The anchor gets a larger fraction of this pitch's power, never the
@@ -79,12 +80,20 @@ struct StackBody
         }
         if (strength <= 0.0 && std::abs(gain) < 1e-6)
             return false;
-        target = std::sqrt(1.0 + strength * (powerRatio - 1.0)) - 1.0;
+        if (strength != cachedStrength || powerRatio != cachedPower) {
+            cachedStrength = strength;
+            cachedPower = powerRatio;
+            target = std::sqrt(1.0 + strength * (powerRatio - 1.0)) - 1.0;
+        }
         if (slew == 0.0)
             gain = target;
         slew = 125.0 * invSr;
-        k = std::tan(tables::PI * std::clamp(hz * invSr, 0.00005, 0.44));
-        inv = 1.0 / (1.0 + k * (k + 0.5));
+        if (hz != cachedHz || invSr != cachedInvSr) {
+            cachedHz = hz;
+            cachedInvSr = invSr;
+            k = std::tan(tables::PI * std::clamp(hz * invSr, 0.00005, 0.44));
+            inv = 1.0 / (1.0 + k * (k + 0.5));
+        }
         return true;
     }
 

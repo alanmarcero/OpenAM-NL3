@@ -292,6 +292,38 @@ public:
         return out;
     }
 
+    double advancePhaseOnly(double dt, int envKbs, bool clockSync,
+                            int syncDivRaw, double hostPpq, bool hostPlaying) noexcept
+    {
+        if (clockSync && hostPlaying) {
+            const int bin = tables::lfoSyncBin(syncDivRaw);
+            const double beatsPerCycle = tables::LFO_SYNC_BEATS_PER_CYCLE[bin];
+            const double cyc = hostPpq / beatsPerCycle;
+            const double lockedPhase = cyc - std::floor(cyc);
+            if (lockedPhase < phase_ - 0.5) {
+                prevRnd_ = currRnd_;
+                currRnd_ = nextRand();
+            }
+            phase_ = lockedPhase;
+            return 0.0;
+        }
+        const bool isEnv = (!clockSync && envKbs == 1);
+        if (isEnv && envFinished_)
+            return 0.0;
+        phase_ += dt;
+        if (phase_ >= 1.0) {
+            if (isEnv) {
+                phase_ = 1.0;
+                envFinished_ = true;
+                return 0.0;
+            }
+            phase_ -= tables::fastFloor(phase_);
+            prevRnd_ = currRnd_;
+            currRnd_ = nextRand();
+        }
+        return 0.0;
+    }
+
     // Advance LFO and return raw bipolar sample in [-1, +1].
     double step(double rateRaw, int wave, int envKbs, bool clockSync,
                 int syncDivRaw, double bpm, double hostPpq, bool hostPlaying) noexcept
@@ -349,20 +381,19 @@ private:
     double currRnd_ = 0.0;
 };
 
-// Exact Manual p. 48 LFO Modulation Table evaluator.
-// Returns modulation offset in knob units (or pitch semitones for dest 0..2, linear gain for LFO1 AMP, pan [-1,1] for LFO2 PAN).
-inline double evalLfoDestinationMod(double rawBipolar, int dest, bool isLfo1,
-                                    bool isEnvMode, bool isInverted, double amtRaw) noexcept
+// Fast overload taking precomputed pitch depth in semitones (avoids per-sample std::pow).
+inline double evalLfoDestinationModFast(double rawBipolar, int dest, bool isLfo1,
+                                        bool isEnvMode, bool isInverted, double amtRaw,
+                                        double pitchSemiDepth) noexcept
 {
-    const double a01 = std::clamp(amtRaw, 0.0, 127.0) / 127.0;
+    const double a01 = std::clamp(amtRaw, 0.0, 127.0) * (1.0 / 127.0);
     const double u = 0.5 * (rawBipolar + 1.0); // [0, 1], downward saw: 1 -> 0
 
     // Pitch (0, 1, 2): bipolar in LFO, unipolar + (Normal) / - (Invert) in Env
     if (dest <= 2) {
-        const double semiDepth = tables::pitchModSemitones(amtRaw);
         if (isEnvMode)
-            return isInverted ? (-semiDepth * u) : (semiDepth * u);
-        return isInverted ? (-semiDepth * rawBipolar) : (semiDepth * rawBipolar);
+            return isInverted ? (-pitchSemiDepth * u) : (pitchSemiDepth * u);
+        return isInverted ? (-pitchSemiDepth * rawBipolar) : (pitchSemiDepth * rawBipolar);
     }
 
     // LFO 1 Dest 10 = OscMix (bipolar in LFO, unipolar +/- in Env)
@@ -380,25 +411,33 @@ inline double evalLfoDestinationMod(double rawBipolar, int dest, bool isLfo1,
     }
 
     // LFO 2 Dest 11 = PAN (ALWAYS bipolar even in Env mode, Manual p. 48)
-    if (!isLfo1 && dest == 11) {
+    if (!isLfo1 && dest == 11)
         return isInverted ? (-a01 * rawBipolar) : (a01 * rawBipolar);
-    }
 
     // FILTER (3,4,5), SHAPE (6,7,8), OSCMOD (9), LFO2 RES (10): STRICTLY UNIPOLAR POSITIVE [0, +A]
     const double uni = isInverted ? (1.0 - u) : u;
     return amtRaw * uni;
 }
 
-// Exact Manual p. 52 Modulation Envelope Table evaluator.
-inline double evalModEnvDestinationMod(double env01, int dest, bool isArMode,
-                                       bool isInverted, double amtRaw) noexcept
+// Exact Manual p. 48 LFO Modulation Table evaluator.
+// Returns modulation offset in knob units (or pitch semitones for dest 0..2, linear gain for LFO1 AMP, pan [-1,1] for LFO2 PAN).
+inline double evalLfoDestinationMod(double rawBipolar, int dest, bool isLfo1,
+                                    bool isEnvMode, bool isInverted, double amtRaw) noexcept
+{
+    const double semiDepth = (dest <= 2) ? tables::pitchModSemitones(amtRaw) : 0.0;
+    return evalLfoDestinationModFast(rawBipolar, dest, isLfo1, isEnvMode, isInverted, amtRaw, semiDepth);
+}
+
+// Fast overload taking precomputed pitch depth in semitones.
+inline double evalModEnvDestinationModFast(double env01, int dest, bool isArMode,
+                                           bool isInverted, double amtRaw,
+                                           double pitchSemiDepth) noexcept
 {
     // Pitch (0, 1, 2): A/R starts at -A (Normal) or +A (Invert) and attacks TO 0!
     if (dest <= 2) {
-        const double semiDepth = tables::pitchModSemitones(amtRaw);
         if (isArMode)
-            return isInverted ? (semiDepth * (1.0 - env01)) : (-semiDepth * (1.0 - env01));
-        return isInverted ? (-semiDepth * env01) : (semiDepth * env01);
+            return isInverted ? (pitchSemiDepth * (1.0 - env01)) : (-pitchSemiDepth * (1.0 - env01));
+        return isInverted ? (-pitchSemiDepth * env01) : (pitchSemiDepth * env01);
     }
 
     // OscMix (10): Bipolar +/- A * e(t)
@@ -408,6 +447,14 @@ inline double evalModEnvDestinationMod(double env01, int dest, bool isArMode,
     // FILTER (3..5), SHAPE (6..8), OSCMOD (9), LFO1 Amt (11): Unipolar + [0, +A]
     const double uni = isInverted ? (1.0 - env01) : env01;
     return amtRaw * uni;
+}
+
+// Exact Manual p. 52 Modulation Envelope Table evaluator.
+inline double evalModEnvDestinationMod(double env01, int dest, bool isArMode,
+                                       bool isInverted, double amtRaw) noexcept
+{
+    const double semiDepth = (dest <= 2) ? tables::pitchModSemitones(amtRaw) : 0.0;
+    return evalModEnvDestinationModFast(env01, dest, isArMode, isInverted, amtRaw, semiDepth);
 }
 
 struct MorphSources

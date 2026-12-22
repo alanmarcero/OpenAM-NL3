@@ -127,10 +127,33 @@ public:
     OscSampleOut process(const OscModInputs &in) noexcept
     {
         const double f1 = std::clamp(in.osc1FreqHz, 0.5, sr_ * 0.45);
-        const double osc2Out = in.muteOsc2 ? 0.0 : renderOsc2(in, f1);
+        const double effModAmt = in.muteOscMod ? 0.0 : std::clamp(in.oscModAmt, 0.0, 127.0);
+        const double mix = std::clamp(in.oscMix, 0.0, 127.0) * (1.0 / 127.0);
+        const bool osc2Audible = (mix > 0.0 && in.oscMixNoise == 0)
+                              || (in.filtBypass != 0 && in.oscMixNoise == 0);
+        const bool osc2Modulates = (effModAmt > 0.0 && in.oscModType >= 2);
+        double osc2Out = 0.0;
+        if (!in.muteOsc2) {
+            if (osc2Audible || osc2Modulates) {
+                osc2Out = renderOsc2(in, f1);
+            } else if (in.osc2Wave <= 3 && in.osc2Sync == 0 && in.osc2KbtOff == 0) {
+                if (in.osc2Coarse != cachedOsc2Coarse_ || in.osc2Fine != cachedOsc2Fine_ || (in.osc2Partial != 0) != cachedOsc2Partial_) {
+                    cachedOsc2Coarse_ = in.osc2Coarse;
+                    cachedOsc2Fine_ = in.osc2Fine;
+                    cachedOsc2Partial_ = (in.osc2Partial != 0);
+                    const double fineSemi = (in.osc2Fine - 64.0) * (0.5 / 64.0);
+                    cachedOsc2Ratio_ = cachedOsc2Partial_
+                        ? tables::partialRatio(static_cast<int>(std::lround(in.osc2Coarse))) * tables::fastExp2(fineSemi / 12.0)
+                        : tables::fastExp2(((in.osc2Coarse - 64.0) + fineSemi) / 12.0);
+                }
+                const double f2 = std::clamp(in.osc2BaseFreqHz * cachedOsc2Ratio_ * in.osc2PitchModRatio, 0.5, sr_ * 0.45);
+                osc2Phase_ = wrap01(osc2Phase_ + std::clamp(f2 * invSr_, 0.0, 0.45));
+            } else {
+                osc2Out = renderOsc2(in, f1);
+            }
+        }
 
         // Compute external Osc 2 -> Osc 1 modulation terms (when OscMod is active and not muted)
-        const double effModAmt = in.muteOscMod ? 0.0 : std::clamp(in.oscModAmt, 0.0, 127.0);
         double extFreqOffsetHz = 0.0;
         double extPhaseModRad = 0.0;
         if (in.oscModType == 3 && effModAmt > 0.0)
@@ -138,11 +161,19 @@ public:
         if (in.oscModType == 4 && effModAmt > 0.0)
             extPhaseModRad = tables::dfmIndexRadians(effModAmt) * osc2Out;
 
-        double osc1Out = in.muteOsc1 ? 0.0 : renderOsc1(in, f1, extFreqOffsetHz, extPhaseModRad);
+        double osc1Out = 0.0;
+        if (!in.muteOsc1) {
+            if (mix < 1.0 || in.filtBypass != 0 || in.osc1Wave >= 4 || in.osc1Sync != 0) {
+                osc1Out = renderOsc1(in, f1, extFreqOffsetHz, extPhaseModRad);
+            } else {
+                const double instDt = std::clamp((f1 + extFreqOffsetHz) * invSr_, -0.45, 0.45);
+                osc1Phase_ = wrap01(osc1Phase_ + instDt);
+            }
+        }
 
         // Mode 5: Continuous AM (0..64) -> Ring Modulation (64..127)
         if (in.oscModType == 5 && effModAmt > 0.0 && !in.muteOsc1) {
-            const double x = effModAmt / 127.0;
+            const double x = effModAmt * (1.0 / 127.0);
             osc1Out *= ((1.0 - x) + x * osc2Out);
         }
 
@@ -152,7 +183,6 @@ public:
             res.filterFmSignal = tables::filterFmDeviationHz(effModAmt) * osc2Out;
 
         // Osc Mix + Noise3 substitution (Noise3 replaces ONLY Osc 2 in mixer, keeping Osc 2 FM intact)
-        const double mix = std::clamp(in.oscMix, 0.0, 127.0) / 127.0;
         const double mixRight = (in.oscMixNoise != 0) ? (nextWhite(rng3_) * noiseSrScale_) : osc2Out;
 
         // Post-mix OscMod modes (0 = DM, 1 = DIST). Advance hidden DM oscillator strictly once per sample.
