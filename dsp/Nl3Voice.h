@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
 // Complete single NL3 synthesis voice: DualOsc, Filter, Amp/Filt/Mod Envs, LFO 1/2, Morph, Glide, optional HQ 2x oversampling.
 #pragma once
+#include "AnalogUnison.h"
 #include "Nl3Filter.h"
 #include "Nl3Mod.h"
 #include "Nl3Osc.h"
@@ -84,7 +85,11 @@ public:
         velocity01_ = 1.0;
         stackDetuneCents_ = 0.0;
         stackPan_ = 0.0;
+        panSteps_ = 0;
         stackGain_ = 1.0;
+        body_ = {};
+        cutoffTrim_ = 0.0;
+        gainTrim_ = targetGainTrim_ = 1.0;
         driftPhase_ = 0.0;
         driftInc_ = 0.0;
         driftDepthCents_ = 0.0;
@@ -125,12 +130,14 @@ public:
         velocity01_ = std::clamp(velocity, 1, 127) / 127.0;
         stackDetuneCents_ = detuneCents;
         stackPan_ = pan;
+        panSteps_ = 0;
         stackGain_ = gainScale;
         age_ = age;
         ctrlCountdown_ = 0;
         filtSmoothInit_ = false;
 
         if (!legato) {
+            body_ = {};
             osc1x_.reset(seedOffset, randomizePhase);
             osc2x_.reset(seedOffset, randomizePhase);
             filt1x_.reset();
@@ -187,6 +194,8 @@ public:
             currentPitch_ = targetPitch_;
         stackDetuneCents_ = detuneCents;
         stackPan_ = pan;
+        gainTrim_ = targetGainTrim_;
+        panSteps_ = 0;
         stackGain_ = gainScale;
         active_ = true;
         gateHeld_ = true;
@@ -202,13 +211,35 @@ public:
         }
     }
 
-    void updateStackParams(double detuneCents, double pan, double gainScale) noexcept
+    void setStackColor(const AnalogUnison &settings, int card, int index, int count) noexcept
+    {
+        const bool analog = settings.model && count >= 4;
+        const double depth = analog ? settings.vintage : 0.0;
+        const auto id = static_cast<uint32_t>(card);
+        cutoffTrim_ = 0.25 * depth * AnalogUnison::trim(id, 2);
+        targetGainTrim_ = 1.0 + 0.046 * depth * AnalogUnison::trim(id, 3);
+        if (panSteps_ > 0)
+            body_.slew = 125.0 * invSr_;
+        else
+            gainTrim_ = targetGainTrim_;
+        body_.configure(index, count, analog ? settings.body : 0.0);
+        ctrlCountdown_ = 0;
+    }
+
+    void updateStackParams(double detuneCents, double pan, double gainScale, bool smooth) noexcept
     {
         stackDetuneCents_ = detuneCents;
-        stackPan_ = pan;
         stackGain_ = gainScale;
         ctrlCountdown_ = 0;
-        filtSmoothInit_ = false;
+        if (smooth) {
+            targetPan_ = pan;
+            panSteps_ = std::max(1, static_cast<int>(0.005 * sr_));
+        } else {
+            stackPan_ = pan;
+            gainTrim_ = targetGainTrim_;
+            panSteps_ = 0;
+            filtSmoothInit_ = false;
+        }
     }
 
     void releaseNote(bool sustainPedalDown) noexcept
@@ -312,6 +343,13 @@ public:
 
             // Static base OscModInputs & FilterInputs for this <=16-sample sub-block
             OscModInputs oi = cachedOscIn_;
+            const auto modulatesMix = [](int dest, double amount) {
+                return amount > 0.0 && (dest == 9 || dest == 10);
+            };
+            const bool filterBody = (body_.amount > 0.0 || std::abs(body_.gain) >= 1e-6)
+                                 && body_.tune(oi, hasAudioRatePitchMod || modulatesMix(lfo1Dest, maxLfo1Amt)
+                                              || modulatesMix(menvDest, menvAmtCached_)
+                                              || (lfo2Dest == 9 && lfo2AmtCached_ > 0.0), invSr_);
             FilterInputs fi = cachedFiltIn_;
 
             bool hasVib = false;
@@ -486,7 +524,17 @@ public:
                 }
 
                 // 5. VCA + DC Block + Stereo Pan
-                const double rawOut = voiceAudio * preAmpGain * ampEnvVal * cachedOutGain_;
+                if (filterBody)
+                    voiceAudio = body_.process(voiceAudio);
+                if (panSteps_ > 0) {
+                    const double stepSize = 1.0 / panSteps_--;
+                    stackPan_ += stepSize * (targetPan_ - stackPan_);
+                    gainTrim_ += stepSize * (targetGainTrim_ - gainTrim_);
+                    const double angle = (stackPan_ + 1.0) * (tables::PI * 0.25);
+                    cachedPanL_ = tables::fastCos(angle);
+                    cachedPanR_ = tables::fastSin(angle);
+                }
+                const double rawOut = voiceAudio * preAmpGain * ampEnvVal * cachedOutGain_ * gainTrim_;
                 const double dcClean = rawOut - dcPrevX_ + dcCoeff_ * dcPrevY_;
                 dcPrevX_ = rawOut;
                 dcPrevY_ = std::abs(dcClean) < 1e-30 ? 0.0 : dcClean;
@@ -626,7 +674,7 @@ private:
         cachedOscIn_ = oi;
 
         const double kbtOffset = (p.core[P_FILT1_KBT] != 0) ? (commonNote - 36.0) : 0.0;
-        targetF1Param_ = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1], 0.0, 127.0);
+        targetF1Param_ = std::clamp(morphCached_.slotVal[MS_FILT_FREQ1] + cutoffTrim_, 0.0, 127.0);
         targetF2Param_ = ctx.isDistLp ? static_cast<double>(p.core[P_FILT_FREQ2]) : morphCached_.slotVal[MS_FILT_FREQ2];
         baseF2ParamCached_ = targetF2Param_;
         if (!filtSmoothInit_) {
@@ -695,8 +743,11 @@ private:
     double currentPitch_ = 60.0;
     double velocity01_ = 1.0;
     double stackDetuneCents_ = 0.0;
-    double stackPan_ = 0.0;
+    double stackPan_ = 0.0, targetPan_ = 0.0;
+    int panSteps_ = 0;
     double stackGain_ = 1.0;
+    StackBody body_;
+    double cutoffTrim_ = 0.0, gainTrim_ = 1.0, targetGainTrim_ = 1.0;
     double driftPhase_ = 0.0;
     double driftInc_ = 0.0;
     double driftDepthCents_ = 0.0;

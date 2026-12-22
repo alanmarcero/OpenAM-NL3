@@ -3,6 +3,7 @@
 // Comprehensive clean-room NL3 DSP verification suite: FM, Filters, Mod/Morph, Dual Unison, Chord/Stack, Arp, 256-patch sweep, RTF.
 #include "Nl3Arp.h"
 #include "Nl3Engine.h"
+#include "UnisonAudio.h"
 #include "Nl3Filter.h"
 #include "Nl3Mod.h"
 #include "Nl3Osc.h"
@@ -893,6 +894,36 @@ void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
     std::printf("  256-patch sweep (44.1k + 96k): %d renders finite, maxPeak=%.4f (< 1.0)\n", totalTested, maxPeakAll);
 }
 
+void testAnalogStack()
+{
+    auto render = [](int count, int model, double body, bool fm) {
+        auto engine = std::make_unique<nl3::Nl3Engine>();
+        engine->prepare(48000.0);
+        auto p = fm ? nl3::Program::fmInit() : nl3::Program::soundInit();
+        p.core[nl3::P_NL3_UNISON] = count == 1;
+        p.core[nl3::P_NL2_UNISON] = count > 1;
+        p.core[nl3::P_NL2_STACK] = count;
+        p.core[nl3::P_NL2_UNISON_DETUNE] = 22;
+        p.core[nl3::P_NL2_SPREAD] = 0;
+        p.core[nl3::P_AENV_ATK] = 0;
+        p.core[nl3::P_AENV_SUS] = 127;
+        p.core[nl3::P_QUALITY] = 0;
+        engine->loadProgram(p, false);
+        nl3::ExtendedVoiceConfig cfg;
+        cfg.unison = {model, 1.0, body};
+        engine->setExtendedConfig(cfg);
+        engine->noteOn(60, 100);
+        std::vector<float> l(96000), r(96000);
+        engine->process(l.data(), r.data(), 96000);
+        return l;
+    };
+    const double classic = unison_test::dipDb(render(8, 0, 1.0, false));
+    const double analog = unison_test::dipDb(render(8, 1, 1.0, false));
+    CHECK(analog > -7.0 && analog > classic, "Analog stack dip " + std::to_string(analog));
+    CHECK(render(1, 1, 1.0, false) == render(1, 0, 1.0, false), "Preserve the separate NL3 ensemble");
+    CHECK(render(4, 1, 1.0, true) == render(4, 1, 0.0, true), "Preserve FM spectra with Body enabled");
+}
+
 void testUnisonStackAudioQuality()
 {
     constexpr double SR = 44100.0;
@@ -1085,6 +1116,7 @@ int main(int argc, char **argv)
     testHostArpTiming();
     testNoHangingNotes();
     testUnisonStackAudioQuality();
+    testAnalogStack();
     testAll256AlanPatchesAndBlockSize(presetsDir);
     {
         using namespace nl3;

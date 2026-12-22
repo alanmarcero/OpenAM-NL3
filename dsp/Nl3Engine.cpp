@@ -911,19 +911,16 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
             const int poolIdx = allocatePoolVoice();
             const int sounding = std::clamp(baseKey + offsets[static_cast<size_t>(c)], 0, 127);
 
-            double detuneCents = 0.0;
-            double pan = 0.0;
-            if (dupCount[static_cast<size_t>(c)] > 1)
-                detuneCents += tables::stackDetuneCents(dupIdx[static_cast<size_t>(c)], dupCount[static_cast<size_t>(c)], nl3Detune);
-            if (nl2On && kForNote > 1) {
-                detuneCents += tables::stackDetuneCents(k, kForNote, nl2Detune);
-                pan = tables::stackPanPosition(k, kForNote, nl2Spread);
-            }
-            if (extCfg_.voiceSpread > 0.001) {
-                const double spreadDir = ((logicalIdx & 1) == 0 ? -1.0 : 1.0)
-                                       * (0.35 + 0.65 * static_cast<double>((logicalIdx / 2) % 4) / 3.0);
-                pan = std::clamp(pan + spreadDir * extCfg_.voiceSpread, -1.0, 1.0);
-            }
+            auto &slot = ln.slots[static_cast<size_t>(ln.voiceCount++)];
+            slot.voiceIdx = poolIdx;
+            slot.chordOffset = offsets[static_cast<size_t>(c)];
+            slot.dupIdx = dupIdx[static_cast<size_t>(c)];
+            slot.dupCount = dupCount[static_cast<size_t>(c)];
+            slot.nl2Idx = k;
+            slot.nl2Count = kForNote;
+
+            double detuneCents = 0.0, pan = 0.0;
+            resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan, logicalIdx);
 
             const double voiceGain = rawWeights[static_cast<size_t>(vSerial)] * invWeightNorm;
             const double voiceStartPitch = glideActive
@@ -935,16 +932,10 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
                 logicalIdx, baseKey, sounding, velocity, voiceStartPitch,
                 detuneCents, pan, voiceGain, ++voiceSeedCounter_, randomizePhase,
                 legato, legatoDonor, prog_, ln.age);
+            voice.setStackColor(extCfg_.unison, poolIdx, k, kForNote);
             voice.setMpeChannel(currentNoteChannel_);
             voice.setNoteTuningOffsetSemi(extCfg_.noteOffsetSemi[static_cast<size_t>(sounding)]);
 
-            auto &slot = ln.slots[static_cast<size_t>(ln.voiceCount++)];
-            slot.voiceIdx = poolIdx;
-            slot.chordOffset = offsets[static_cast<size_t>(c)];
-            slot.dupIdx = dupIdx[static_cast<size_t>(c)];
-            slot.dupCount = dupCount[static_cast<size_t>(c)];
-            slot.nl2Idx = k;
-            slot.nl2Count = kForNote;
             ++vSerial;
         }
     }
@@ -962,17 +953,42 @@ double Nl3Engine::computeLogicalWeightNorm(const LogicalNote &ln) const noexcept
     return 1.0 / std::sqrt(std::max(1.0, sumSq));
 }
 
+void Nl3Engine::setExtendedConfig(const ExtendedVoiceConfig &cfg) noexcept
+{
+    const auto &next = cfg.unison;
+    const auto &prev = extCfg_.unison;
+    const bool update = next.model != prev.model || (next.model && (std::abs(next.body - prev.body) > 1e-7
+                         || std::abs(next.vintage - prev.vintage) > 1e-7
+                         || std::abs(cfg.voiceSpread - extCfg_.voiceSpread) > 1e-7));
+    extCfg_ = cfg;
+    if (update)
+        updateHeldStackTuning(true);
+}
+
 void Nl3Engine::resolveSlotDetunePan(const VoiceExpansionSlot &slot, bool nl2On,
                                      double nl3Detune, double nl2Detune, double nl2Spread,
-                                     double &detuneCents, double &pan) const noexcept
+                                     double &detuneCents, double &pan, int logicalIdx) const noexcept
 {
     detuneCents = 0.0;
     pan = 0.0;
     if (slot.dupCount > 1)
         detuneCents += tables::stackDetuneCents(slot.dupIdx, slot.dupCount, nl3Detune);
-    if (nl2On && slot.nl2Count > 1) {
+    if (nl2On && extCfg_.unison.model && slot.nl2Count >= 4) {
+        const auto &model = extCfg_.unison;
+        detuneCents += model.cents(slot.nl2Idx, slot.nl2Count, nl2Detune)
+                     + 1.2 * model.vintage * AnalogUnison::trim(static_cast<uint32_t>(slot.voiceIdx), 1);
+        // Leave the center and its mirror at zero pan, including even stacks.
+        const int center = AnalogUnison::center(slot.nl2Count);
+        if (slot.nl2Idx != center && slot.nl2Count - 1 - slot.nl2Idx != center)
+            pan = tables::stackPanPosition(slot.nl2Idx, slot.nl2Count, nl2Spread + 100.0 * extCfg_.voiceSpread);
+    } else if (nl2On && slot.nl2Count > 1) {
         detuneCents += tables::stackDetuneCents(slot.nl2Idx, slot.nl2Count, nl2Detune);
         pan = tables::stackPanPosition(slot.nl2Idx, slot.nl2Count, nl2Spread);
+    }
+    if (logicalIdx >= 0 && extCfg_.voiceSpread > 0.001 && !(extCfg_.unison.model && slot.nl2Count >= 4)) {
+        const double spreadDir = ((logicalIdx & 1) == 0 ? -1.0 : 1.0)
+                               * (0.35 + 0.65 * static_cast<double>((logicalIdx / 2) % 4) / 3.0);
+        pan = std::clamp(pan + spreadDir * extCfg_.voiceSpread, -1.0, 1.0);
     }
 }
 
@@ -1004,7 +1020,7 @@ void Nl3Engine::retargetExpandedVoices(LogicalNote &ln, int newBaseKey, bool gli
     }
 }
 
-void Nl3Engine::updateHeldStackTuning() noexcept
+void Nl3Engine::updateHeldStackTuning(bool modelChange) noexcept
 {
     const bool nl2On = (prog_.core[P_NL2_UNISON] != 0);
     const double nl3Detune = static_cast<double>(prog_.core[P_NL3_UNISON_DETUNE]);
@@ -1018,14 +1034,20 @@ void Nl3Engine::updateHeldStackTuning() noexcept
         const double invWeightNorm = computeLogicalWeightNorm(ln);
         for (int i = 0; i < ln.voiceCount; ++i) {
             const auto &slot = ln.slots[static_cast<size_t>(i)];
+            if (modelChange && slot.nl2Count < 4)
+                continue;
             if (!voiceOwnedBy(slot.voiceIdx, li, ln.age))
                 continue;
             double detuneCents = 0.0;
             double pan = 0.0;
-            resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan);
+            resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan, modelChange ? li : -1);
             const double voiceGain = tables::stackVoiceRawWeight(slot.dupIdx, slot.dupCount)
                                    * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
-            pool_[static_cast<size_t>(slot.voiceIdx)].updateStackParams(detuneCents, pan, voiceGain);
+            auto &voice = pool_[static_cast<size_t>(slot.voiceIdx)];
+            const bool smooth = modelChange || (extCfg_.unison.model && slot.nl2Count >= 4);
+            voice.updateStackParams(detuneCents, pan, voiceGain, smooth);
+            if (modelChange)
+                voice.setStackColor(extCfg_.unison, slot.voiceIdx, slot.nl2Idx, nl2On ? slot.nl2Count : 1);
         }
     }
 }

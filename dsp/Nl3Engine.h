@@ -25,6 +25,7 @@ struct ExtendedVoiceConfig
     int notePriorityOverride = -1;      // -1 = patch default, 0 = Last, 1 = Low, 2 = High
     double extraMasterTuneSemi = 0.0;   // A4 / fine tuning offset in semitones
     std::array<double, 128> noteOffsetSemi{}; // Scala / MTS-ESP per-note semitone offsets
+    AnalogUnison unison;
     double vintageDrift = 0.0;          // 0..1 -> up to 6 cents subtle organic analog drift
     double voiceSpread = 0.0;           // 0..1 stereo spread across polyphonic voices
     int qualityOverride = -1;           // -1 = patch default, 0 = 1x Low-Latency, 1 = 2x HQ
@@ -88,7 +89,7 @@ public:
     void setMpeChannelBend(int midiChannel1To16, double bendSemi) noexcept;
     void setMpeChannelSlide(int midiChannel1To16, double slide01) noexcept;
     void setMpeChannelPressure(int midiChannel1To16, double pressure01) noexcept;
-    void setExtendedConfig(const ExtendedVoiceConfig &cfg) noexcept { extCfg_ = cfg; }
+    void setExtendedConfig(const ExtendedVoiceConfig &cfg) noexcept;
     const ExtendedVoiceConfig &extendedConfig() const noexcept { return extCfg_; }
 
     int drainArpMidiOut(ArpMidiOutEvent *dest, int maxEvents) noexcept;
@@ -174,8 +175,8 @@ private:
     double computeLogicalWeightNorm(const LogicalNote &ln) const noexcept;
     void resolveSlotDetunePan(const VoiceExpansionSlot &slot, bool nl2On,
                               double nl3Detune, double nl2Detune, double nl2Spread,
-                              double &detuneCents, double &pan) const noexcept;
-    void updateHeldStackTuning() noexcept;
+                              double &detuneCents, double &pan, int logicalIdx = -1) const noexcept;
+    void updateHeldStackTuning(bool modelChange = false) noexcept;
     void releaseKbHeldNotes() noexcept;
 
     int allocateLogicalSlot() noexcept;

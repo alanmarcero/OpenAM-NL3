@@ -1376,6 +1376,12 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
             }
             applyExtendedSettings(restoredExt, false);
             xml->removeChildElement(extXml, true);
+        } else {
+            auto restoredExt = prevExt;
+            restoredExt.rt.unisonModel = 0;
+            restoredExt.rt.unisonVintage = 1.0f;
+            restoredExt.rt.unisonBody = 1.0f;
+            applyExtendedSettings(restoredExt, false);
         }
 
         if (auto *abXml = xml->getChildByName("OpenAMAbCompare")) {
@@ -1734,6 +1740,7 @@ void OpenAmNl3Processor::refreshAudioThreadConfig()
                                                           : 0.0;
     }
     vcfg.vintageDrift = copy.rt.vintageDrift;
+    vcfg.unison = {copy.rt.unisonModel, copy.rt.unisonVintage, copy.rt.unisonBody};
     vcfg.voiceSpread = copy.rt.voiceSpread;
     vcfg.pitchBendRangeOverride = copy.rt.pitchBendRangeOverride;
     extVoiceCfgBuf_.publish(vcfg);
@@ -1913,6 +1920,14 @@ juce::File OpenAmNl3Processor::renderPreviewWav() const
     auto offline = std::make_unique<nl3::Nl3Engine>();
     constexpr double sr = 44100.0;
     offline->prepare(sr);
+    const auto rt = getExtendedSettings().rt;
+    if (rt.unisonModel) {
+        nl3::ExtendedVoiceConfig config;
+        config.unison = {rt.unisonModel, rt.unisonVintage, rt.unisonBody};
+        config.vintageDrift = rt.vintageDrift;
+        config.voiceSpread = rt.voiceSpread;
+        offline->setExtendedConfig(config);
+    }
     offline->loadProgram(getCurrentProgramSnapshot(), false);
     constexpr int totalSamples = static_cast<int>(sr * 2.0);
     constexpr int holdSamples = static_cast<int>(sr * 1.1);
