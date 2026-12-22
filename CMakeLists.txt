@@ -15,6 +15,7 @@ string(STRIP "${PLUGIN_VERSION}" PLUGIN_VERSION)
 project(OpenAMNL3 VERSION ${PLUGIN_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:lambda>)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(OpenAMSuite)
@@ -97,6 +98,7 @@ target_compile_definitions(OpenAMNL3 PUBLIC
 target_link_libraries(OpenAMNL3 PRIVATE
     OpenAMNL3Data
     juce::juce_audio_utils
+    $<$<PLATFORM_ID:Linux>:atomic>
     PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
@@ -122,6 +124,7 @@ if(OPENAMNL3_SNAPSHOT)
     target_link_libraries(OpenAMNL3Shot PRIVATE
         OpenAMNL3Data
         juce::juce_audio_utils
+        $<$<PLATFORM_ID:Linux>:atomic>
         juce::juce_recommended_config_flags)
 endif()
 
