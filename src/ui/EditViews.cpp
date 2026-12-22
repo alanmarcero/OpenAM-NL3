@@ -380,14 +380,61 @@ std::vector<int> EditViewsPanel::collectAllReachableParamIds()
     return ids;
 }
 
+void EditViewsPanel::ensureStaticCache(float physScale)
+{
+    const float clamped = std::clamp(physScale, 0.5f, 4.0f);
+    const int w = std::max(1, getWidth());
+    const int h = std::max(1, getHeight());
+    if (staticBgCache_.isValid() && staticCacheTab_ == activeTab_
+        && std::abs(staticCacheScale_ - clamped) < 0.02f
+        && staticBgCache_.getWidth() == static_cast<int>(std::ceil(static_cast<float>(w) * clamped))
+        && staticBgCache_.getHeight() == static_cast<int>(std::ceil(static_cast<float>(h) * clamped))) {
+        return;
+    }
+    staticCacheTab_ = activeTab_;
+    staticCacheScale_ = clamped;
+    const int iw = std::max(1, static_cast<int>(std::ceil(static_cast<float>(w) * clamped)));
+    const int ih = std::max(1, static_cast<int>(std::ceil(static_cast<float>(h) * clamped)));
+    staticBgCache_ = juce::Image(juce::Image::RGB, iw, ih, false);
+    juce::Graphics ig(staticBgCache_);
+    ig.addTransform(juce::AffineTransform::scale(clamped));
+    ig.fillAll(col::slateDark);
+    ig.setColour(col::slateDeep);
+    ig.fillRect(0.0f, 0.0f, static_cast<float>(w), 34.0f);
+    ig.setColour(col::amber.withAlpha(0.55f));
+    ig.drawLine(0.0f, 33.5f, static_cast<float>(w), 33.5f, 1.2f);
+    if (activeTab_ == 0) drawView1Frames(ig);
+    if (activeTab_ == 1) drawView2Frames(ig);
+    if (activeTab_ == 2) drawView3Frames(ig);
+}
+
 void EditViewsPanel::paint(juce::Graphics &g)
 {
-    g.fillAll(col::slateDark);
-    drawTabBar(g);
+    const float physScale = static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor());
+    ensureStaticCache(physScale);
+    const auto clip = g.getClipBounds().toFloat();
+    const float sx = static_cast<float>(staticBgCache_.getWidth()) / static_cast<float>(std::max(1, getWidth()));
+    const float sy = static_cast<float>(staticBgCache_.getHeight()) / static_cast<float>(std::max(1, getHeight()));
+    const auto dirty = clip.expanded(1.0f).getIntersection(getLocalBounds().toFloat());
+    if (!dirty.isEmpty()) {
+        const int srcX = std::clamp(static_cast<int>(std::floor(dirty.getX() * sx)), 0, staticBgCache_.getWidth() - 1);
+        const int srcY = std::clamp(static_cast<int>(std::floor(dirty.getY() * sy)), 0, staticBgCache_.getHeight() - 1);
+        const int srcR = std::clamp(static_cast<int>(std::ceil(dirty.getRight() * sx)), srcX + 1, staticBgCache_.getWidth());
+        const int srcB = std::clamp(static_cast<int>(std::ceil(dirty.getBottom() * sy)), srcY + 1, staticBgCache_.getHeight());
+        juce::Graphics::ScopedSaveState qs(g);
+        g.setColour(juce::Colours::white);
+        g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        const auto subBg = staticBgCache_.getClippedImage({srcX, srcY, srcR - srcX, srcB - srcY});
+        const juce::Rectangle<float> dstRect(
+            static_cast<float>(srcX) / sx,
+            static_cast<float>(srcY) / sy,
+            static_cast<float>(srcR - srcX) / sx,
+            static_cast<float>(srcB - srcY) / sy);
+        g.drawImage(subBg, dstRect);
+    }
 
-    if (activeTab_ == 0) drawView1Frames(g);
-    if (activeTab_ == 1) drawView2Frames(g);
-    if (activeTab_ == 2) drawView3Frames(g);
+    if (clip.getY() < 36.0f)
+        drawTabBar(g);
 
     drawControls(g);
 
@@ -399,6 +446,8 @@ void EditViewsPanel::paint(juce::Graphics &g)
     // Draw action buttons
     for (size_t i = 0; i < actions_.size(); ++i) {
         const auto &b = actions_[i];
+        if (!clip.intersects(b.bounds.expanded(2.0f)))
+            continue;
         const bool isTab = (b.actionId >= 100 && b.actionId <= 102);
         const bool hov = (static_cast<int>(i) == hoveredAction_);
         const juce::Colour bg = b.active
@@ -416,11 +465,6 @@ void EditViewsPanel::paint(juce::Graphics &g)
 
 void EditViewsPanel::drawTabBar(juce::Graphics &g)
 {
-    g.setColour(col::slateDeep);
-    g.fillRect(0.0f, 0.0f, static_cast<float>(getWidth()), 34.0f);
-    g.setColour(col::amber.withAlpha(0.55f));
-    g.drawLine(0.0f, 33.5f, static_cast<float>(getWidth()), 33.5f, 1.2f);
-
     const auto tel = proc_.getTelemetry();
     const juce::String status = juce::String::formatted("NOTES %d/24  |  VOICES %d/576  |  RIGHT-CLICK ANY CONTROL FOR LOCK / CC / VALUE",
                                                         tel.activeLogicalNotes, tel.activeVoices);
@@ -489,12 +533,15 @@ void EditViewsPanel::drawView3Frames(juce::Graphics &g)
 
 void EditViewsPanel::drawControls(juce::Graphics &g)
 {
+    const auto clip = g.getClipBounds().toFloat();
     const nl3::Program snap = proc_.getCurrentProgramSnapshot();
 
     for (size_t i = 0; i < controls_.size(); ++i) {
         const auto &c = controls_[i];
+        if (!clip.intersects(c.bounds.expanded(2.0f)))
+            continue;
         const bool hov = (static_cast<int>(i) == hoveredCtrl_);
-        const bool locked = (c.paramId >= 0) && proc_.midiCc.isLocked(proc_.paramIdAt(c.paramId));
+        const bool locked = (c.paramId >= 0) && proc_.isParamLocked(c.paramId);
 
         if (c.kind == ControlKind::MorphCell) {
             const int val = proc_.getEffectiveParamValue(c.paramId);
@@ -892,9 +939,11 @@ void EditViewsPanel::mouseDrag(const juce::MouseEvent &e)
     const auto &c = controls_[static_cast<size_t>(draggingCtrl_)];
     const auto info = nl3::getParamInfo(c.paramId);
     const float span = static_cast<float>(std::max(1, info.maxVal - info.minVal));
-    const float sens = e.mods.isCommandDown() ? 0.25f : 1.0f;
-    const float dy = (dragStartY_ - e.position.y) * sens;
-    const int delta = static_cast<int>(std::lround((dy / 140.0f) * span));
+    const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
+    const float scale = std::max(0.5f, static_cast<float>(getHeight()) / 640.0f);
+    const float dy = (dragStartY_ - e.position.y) / scale;
+    const float pxPerFull = fine ? 360.0f : 110.0f;
+    const int delta = static_cast<int>(std::lround((dy / pxPerFull) * span));
     const int next = std::clamp(dragStartVal_ + delta, info.minVal, info.maxVal);
 
     if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(c.paramId))) {
@@ -930,6 +979,13 @@ void EditViewsPanel::mouseDoubleClick(const juce::MouseEvent &e)
     const int hc = hitControl(e.position);
     if (hc < 0)
         return;
+    if (gestureOpen_ && activeParamGesture_ >= 0) {
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(activeParamGesture_)))
+            param->endChangeGesture();
+    }
+    gestureOpen_ = false;
+    activeParamGesture_ = -1;
+    draggingCtrl_ = -1;
     const auto &c = controls_[static_cast<size_t>(hc)];
     if (c.paramId < 0)
         return;
@@ -943,6 +999,8 @@ void EditViewsPanel::mouseDoubleClick(const juce::MouseEvent &e)
 
 void EditViewsPanel::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
 {
+    if (draggingCtrl_ >= 0 || !proc_.getExtendedSettings().scrollWheelEnabled)
+        return;
     const int hc = hitControl(e.position);
     if (hc < 0)
         return;
@@ -951,7 +1009,8 @@ void EditViewsPanel::mouseWheelMove(const juce::MouseEvent &e, const juce::Mouse
         return;
     const auto info = nl3::getParamInfo(c.paramId);
     const int dir = (wheel.deltaY > 0.0f) ? 1 : -1;
-    const int step = (info.maxVal - info.minVal > 30 && !e.mods.isCommandDown()) ? 2 : 1;
+    const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
+    const int step = (info.maxVal - info.minVal > 30 && !fine) ? 2 : 1;
     const int cur = proc_.getEffectiveParamValue(c.paramId);
     const int next = std::clamp(cur + dir * step, info.minVal, info.maxVal);
     proc_.setParamFromUi(c.paramId, next);

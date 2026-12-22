@@ -96,6 +96,8 @@ public:
     MidiCcMapping midiCc;
 
     int getEffectiveParamValue(int paramId) const noexcept;
+    bool isParamLocked(int paramId) const noexcept;
+    uint64_t computeUiParamHash() const noexcept;
     void setParamFromUi(int paramId, int value);
     juce::String paramIdAt(int paramId) const noexcept { return paramIds_[static_cast<size_t>(paramId)]; }
 
@@ -251,6 +253,7 @@ private:
 
     nl3::Nl3Engine engine_;
     std::array<std::atomic<float> *, nl3::N_TOTAL_PARAMS> rawParams_ = {};
+    std::array<const MidiCcMapping::Entry *, nl3::N_TOTAL_PARAMS> midiCcEntries_ = {};
     std::array<juce::String, nl3::N_TOTAL_PARAMS> paramIds_ = {};
     std::array<int, nl3::N_TOTAL_PARAMS> lastAppliedVals_ = {};
     std::array<int, nl3::N_TOTAL_PARAMS> lastHostVals_ = {};
@@ -323,6 +326,10 @@ private:
     juce::String cachedSclText_;
     juce::String cachedKbmText_;
     suite::TripleBuffer<nl3::ExtendedVoiceConfig> extVoiceCfgBuf_;
+    std::atomic<uint32_t> extCfgVersion_{1};
+    uint32_t lastAudioExtCfgVersion_ = 0;
+    bool lastAudioNonRealtime_ = false;
+    std::atomic<bool> hasActiveMacros_{false};
     suite::SafetyLimiter safetyLimiter_;
     suite::PostFxRack postFx_;
 

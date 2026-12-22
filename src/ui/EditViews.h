@@ -67,6 +67,7 @@ private:
     void buildView3();
 
     void drawTabBar(juce::Graphics &g);
+    void ensureStaticCache(float physScale);
     void drawView1Frames(juce::Graphics &g);
     void drawView2Frames(juce::Graphics &g);
     void drawView3Frames(juce::Graphics &g);
@@ -105,6 +106,9 @@ private:
     std::array<juce::Rectangle<float>, 16> maskStepRects_ = {};
     std::vector<KeyRect> pianoKeys_;
     juce::Rectangle<float> maskLenRect_;
+    juce::Image staticBgCache_;
+    int staticCacheTab_ = -1;
+    float staticCacheScale_ = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EditViewsPanel)
 };

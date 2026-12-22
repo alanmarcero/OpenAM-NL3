@@ -116,15 +116,31 @@ juce::Image makeBloomKernel(juce::Colour tint)
     return dst;
 }
 
-const juce::Image &bloomKernel(BloomTint tint)
+struct BloomKernelCache final : private juce::DeletedAtShutdown
 {
-    static const std::array<juce::Image, 4> kernels {
+    std::array<juce::Image, 4> kernels {
         makeBloomKernel(juce::Colour(0xffff2436)),
         makeBloomKernel(juce::Colour(0xffb6ea34)),
         makeBloomKernel(juce::Colour(0xffffb62e)),
         makeBloomKernel(juce::Colour(0xffc6ee62)),
     };
-    return kernels[static_cast<size_t>(tint)];
+
+    ~BloomKernelCache() override { instance_ = nullptr; }
+
+    static const std::array<juce::Image, 4> &get()
+    {
+        if (instance_ == nullptr)
+            instance_ = new BloomKernelCache();
+        return instance_->kernels;
+    }
+
+private:
+    static inline BloomKernelCache *instance_ = nullptr;
+};
+
+const juce::Image &bloomKernel(BloomTint tint)
+{
+    return BloomKernelCache::get()[static_cast<size_t>(tint)];
 }
 }
 
@@ -133,10 +149,10 @@ void paintLedBloom(juce::Graphics &g, float cx, float cy, float diameterPx, Bloo
     if (alpha <= 0.01f || diameterPx <= 1.0f)
         return;
     juce::Graphics::ScopedSaveState ss(g);
-    g.setOpacity(std::clamp(alpha, 0.0f, 1.0f));
+    g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+    g.setColour(juce::Colours::white.withAlpha(std::clamp(alpha, 0.0f, 1.0f)));
     const auto &img = bloomKernel(tint);
-    g.drawImage(img, cx - diameterPx * 0.5f, cy - diameterPx * 0.5f, diameterPx, diameterPx,
-                0.0f, 0.0f, static_cast<float>(img.getWidth()), static_cast<float>(img.getHeight()));
+    g.drawImage(img, juce::Rectangle<float>(cx - diameterPx * 0.5f, cy - diameterPx * 0.5f, diameterPx, diameterPx));
 }
 
 void shadeSurface(juce::Graphics &g, juce::Rectangle<float> bounds, bool powderBrush)

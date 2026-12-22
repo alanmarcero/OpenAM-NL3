@@ -34,6 +34,7 @@ void savePng(juce::Component &comp, float pixelScale, const juce::File &outFile)
         comp.paintEntireComponent(g, false);
     }
     outFile.getParentDirectory().createDirectory();
+    outFile.deleteFile();
     juce::FileOutputStream fos(outFile);
     check(fos.openedOk(), "Could not open output PNG: " + outFile.getFullPathName());
     if (fos.openedOk()) {
@@ -188,6 +189,24 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     check(static_cast<int>(editReachable.size()) == nl3::N_TOTAL_PARAMS,
           "EDIT views must expose 100% of all " + juce::String(nl3::N_TOTAL_PARAMS)
           + " params, got " + juce::String(static_cast<int>(editReachable.size())));
+
+    // 6b. Hardware-accurate OS v1.20 LED ring quantization & LFO depth formatting (val >= 1 never reads 0% / LED 0)
+    check(nl3ui::valToLedIdx(0, nl3ui::RingColorClass::ZeroOffGreen) == 0,
+          "ZeroOffGreen val 0 must light LED 0 (green off)");
+    check(nl3ui::valToLedIdx(1, nl3ui::RingColorClass::ZeroOffGreen) == 1,
+          "ZeroOffGreen val 1 must immediately jump to LED 1 (red active)");
+    check(nl3ui::valToLedIdx(127, nl3ui::RingColorClass::ZeroOffGreen) == 14,
+          "ZeroOffGreen val 127 must reach LED 14");
+    check(nl3ui::valToLedIdx(63, nl3ui::RingColorClass::BipolarCenterGreen) == 6
+              && nl3ui::valToLedIdx(64, nl3ui::RingColorClass::BipolarCenterGreen) == 7
+              && nl3ui::valToLedIdx(65, nl3ui::RingColorClass::BipolarCenterGreen) == 8,
+          "BipolarCenterGreen must uniquely light center LED 7 at 64");
+    check(nl3::formatParamValue(nl3::P_LFO1_AMT, 0) == "0.00"
+              && nl3::formatParamValue(nl3::P_LFO1_AMT, 1) == "0.07"
+              && nl3::formatParamValue(nl3::P_LFO1_AMT, 127) == "10.0",
+          "LFO1 Amount must format as hardware 0.00..9.92 / 10.0 (never 0% when active)");
+    check(nl3::formatParamValue(nl3::P_LFO2_AMT, 1) == "0.07",
+          "LFO2 Amount val 1 must format as 0.07");
 
     // 7. Worst-case 16-char LCD fit across scales 1.0, 0.75, 0.5, 0.4
     ed.setLcdOverride("WWWWWWWWWWWWWWWW", "8888888888888888");

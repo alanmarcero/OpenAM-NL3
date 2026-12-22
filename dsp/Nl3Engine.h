@@ -181,6 +181,7 @@ private:
 
     int allocateLogicalSlot() noexcept;
     int allocatePoolVoice() noexcept;
+    void markVoiceActive(int poolIdx) noexcept;
     int polyphonyLimit() const noexcept;
     double effectiveMorph3Source() const noexcept;
     int pickWinningMonoKey(int &outVel) const noexcept;
@@ -192,6 +193,12 @@ private:
 
     std::array<LogicalNote, MAX_LOGICAL_NOTES> logical_ = {};
     std::array<Nl3Voice, VOICE_POOL_SIZE> pool_ = {};
+    std::array<int, VOICE_POOL_SIZE> activeVoiceList_ = {};
+    std::array<uint8_t, VOICE_POOL_SIZE> voiceInActiveList_ = {};
+    int activeVoiceCount_ = 0;
+    int ensembleTailSamples_ = 0;
+    uint64_t heldNotesLo_ = 0;
+    uint64_t heldNotesHi_ = 0;
     Nl3Arpeggiator arp_;
     Nl3EnsembleStage nl3Ensemble_;
 

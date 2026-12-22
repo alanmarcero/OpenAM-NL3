@@ -138,6 +138,11 @@ void Nl3Engine::reset() noexcept
     }
     for (auto &v : pool_)
         v.reset();
+    voiceInActiveList_.fill(0);
+    activeVoiceCount_ = 0;
+    ensembleTailSamples_ = 0;
+    heldNotesLo_ = 0;
+    heldNotesHi_ = 0;
     arp_.reset();
     nl3Ensemble_.reset();
     monoLfo1_.reset(0x11112222U);
@@ -357,6 +362,8 @@ void Nl3Engine::releaseAllNotes(bool clearSustain) noexcept
     prevChordCursor_ = 0;
     heldPhysicalKeys_ = 0;
     physicalKeyDown_.fill(false);
+    heldNotesLo_ = 0;
+    heldNotesHi_ = 0;
     if (clearSustain)
         sustainDown_ = false;
 }
@@ -382,6 +389,9 @@ void Nl3Engine::panic() noexcept
     }
     for (auto &v : pool_)
         v.reset();
+    voiceInActiveList_.fill(0);
+    activeVoiceCount_ = 0;
+    ensembleTailSamples_ = 0;
     arp_.reset();
     nl3Ensemble_.reset();
     monoKeyCount_ = 0;
@@ -389,6 +399,8 @@ void Nl3Engine::panic() noexcept
     prevChordCursor_ = 0;
     heldPhysicalKeys_ = 0;
     physicalKeyDown_.fill(false);
+    heldNotesLo_ = 0;
+    heldNotesHi_ = 0;
     sustainDown_ = false;
 }
 
@@ -440,6 +452,8 @@ void Nl3Engine::noteOn(int midiNote, int velocity) noexcept
     const bool wasNoKeysHeld = (heldPhysicalKeys_ == 0);
     if (!physicalKeyDown_[static_cast<size_t>(midiNote)]) {
         physicalKeyDown_[static_cast<size_t>(midiNote)] = true;
+        if (midiNote < 64) heldNotesLo_ |= (1ULL << midiNote);
+        else heldNotesHi_ |= (1ULL << (midiNote - 64));
         ++heldPhysicalKeys_;
     }
 
@@ -496,6 +510,8 @@ void Nl3Engine::noteOff(int midiNote) noexcept
         return;
     if (physicalKeyDown_[static_cast<size_t>(midiNote)]) {
         physicalKeyDown_[static_cast<size_t>(midiNote)] = false;
+        if (midiNote < 64) heldNotesLo_ &= ~(1ULL << midiNote);
+        else heldNotesHi_ &= ~(1ULL << (midiNote - 64));
         heldPhysicalKeys_ = std::max(0, heldPhysicalKeys_ - 1);
     }
 
@@ -935,6 +951,7 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
             voice.setStackColor(extCfg_.unison, poolIdx, k, kForNote);
             voice.setMpeChannel(currentNoteChannel_);
             voice.setNoteTuningOffsetSemi(extCfg_.noteOffsetSemi[static_cast<size_t>(sounding)]);
+            markVoiceActive(poolIdx);
 
             ++vSerial;
         }
@@ -1017,6 +1034,7 @@ void Nl3Engine::retargetExpandedVoices(LogicalNote &ln, int newBaseKey, bool gli
                                * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
         pool_[static_cast<size_t>(slot.voiceIdx)].updateRetarget(
             newBaseKey, sounding, detuneCents, pan, voiceGain, glideActive, legato, prog_);
+        markVoiceActive(slot.voiceIdx);
     }
 }
 
@@ -1203,7 +1221,7 @@ int Nl3Engine::allocateLogicalSlot() noexcept
 int Nl3Engine::allocatePoolVoice() noexcept
 {
     for (int i = 0; i < VOICE_POOL_SIZE; ++i) {
-        if (!pool_[static_cast<size_t>(i)].isActive())
+        if (voiceInActiveList_[static_cast<size_t>(i)] == 0 || !pool_[static_cast<size_t>(i)].isActive())
             return i;
     }
     int bestIdx = 0;
@@ -1217,6 +1235,22 @@ int Nl3Engine::allocatePoolVoice() noexcept
         }
     }
     return bestIdx;
+}
+
+void Nl3Engine::markVoiceActive(int poolIdx) noexcept
+{
+    if (poolIdx < 0 || poolIdx >= VOICE_POOL_SIZE)
+        return;
+    if (voiceInActiveList_[static_cast<size_t>(poolIdx)] != 0)
+        return;
+    voiceInActiveList_[static_cast<size_t>(poolIdx)] = 1;
+    // Keep ascending pool index order so floating-point voice summation stays bit-identical.
+    int pos = activeVoiceCount_++;
+    while (pos > 0 && activeVoiceList_[static_cast<size_t>(pos - 1)] > poolIdx) {
+        activeVoiceList_[static_cast<size_t>(pos)] = activeVoiceList_[static_cast<size_t>(pos - 1)];
+        --pos;
+    }
+    activeVoiceList_[static_cast<size_t>(pos)] = poolIdx;
 }
 
 double Nl3Engine::effectiveMorph3Source() const noexcept
@@ -1314,6 +1348,15 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffse
     ctx.isDistLp = (fm == 0 && ft1 == 5);
     ctx.glideSemiPerSample = (12.0 / std::max(0.0005, tables::glideSecondsPerOctave(prog_.core[P_GLIDE_RATE]))) * invSr_;
     ctx.vintageDriftCents = std::clamp(extCfg_.vintageDrift, 0.0, 1.0) * 6.0;
+    uint32_t morphMask = 0u;
+    for (int s = 0; s < N_MORPH_SLOTS; ++s) {
+        const size_t si = static_cast<size_t>(s);
+        if (prog_.morph[0][si] != 0 || prog_.morph[1][si] != 0
+            || prog_.morph[2][si] != 0 || prog_.morph[3][si] != 0) {
+            morphMask |= (1u << s);
+        }
+    }
+    ctx.activeMorphMask = morphMask;
 
     const bool lfo1MonoOn = (prog_.core[P_LFO1_MONO] != 0);
     const bool lfo2MonoOn = (prog_.core[P_LFO2_MONO] != 0);
@@ -1409,27 +1452,48 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffse
         }
         internalPpq_ += static_cast<double>(chunk) * beatsPerSample;
 
-        // Render active pooled voices chunk-by-chunk (keeps hot voice state resident in L1 cache!)
-        for (auto &v : pool_) {
+        // Render only active voices (in ascending pool index order) and compact out finished voices.
+        int writeIdx = 0;
+        for (int i = 0; i < activeVoiceCount_; ++i) {
+            const int vi = activeVoiceList_[static_cast<size_t>(i)];
+            auto &v = pool_[static_cast<size_t>(vi)];
             if (v.isActive())
                 v.processChunk(prog_, ctx, mono1Buf, mono2Buf, vibBuf, startPpq, sumL, sumR, chunk);
+            if (v.isActive()) {
+                activeVoiceList_[static_cast<size_t>(writeIdx++)] = vi;
+            } else {
+                voiceInActiveList_[static_cast<size_t>(vi)] = 0;
+            }
         }
+        activeVoiceCount_ = writeIdx;
 
-        for (int i = 0; i < chunk; ++i) {
-            double busL = sumL[i];
-            double busR = sumR[i];
-            if (nl3UnisonOn)
-                nl3Ensemble_.processSample(sumL[i], sumR[i], nl3Detune, busL, busR);
+        if (activeVoiceCount_ > 0 && nl3UnisonOn)
+            ensembleTailSamples_ = static_cast<int>(sr_ * 0.15);
 
-            busL *= slotGain * panGainL;
-            busR *= slotGain * panGainR;
+        const bool runEnsemble = nl3UnisonOn && (activeVoiceCount_ > 0 || ensembleTailSamples_ > 0);
+        if (runEnsemble && activeVoiceCount_ == 0)
+            ensembleTailSamples_ = std::max(0, ensembleTailSamples_ - chunk);
 
-            const float fL = safeLimit(busL);
-            const float fR = safeLimit(busR);
-            outL[offset + i] = fL;
-            outR[offset + i] = fR;
-            blockPeakL = std::max(blockPeakL, std::abs(fL));
-            blockPeakR = std::max(blockPeakR, std::abs(fR));
+        if (activeVoiceCount_ == 0 && !runEnsemble) {
+            std::fill_n(outL + offset, chunk, 0.0f);
+            std::fill_n(outR + offset, chunk, 0.0f);
+        } else {
+            for (int i = 0; i < chunk; ++i) {
+                double busL = sumL[i];
+                double busR = sumR[i];
+                if (runEnsemble)
+                    nl3Ensemble_.processSample(sumL[i], sumR[i], nl3Detune, busL, busR);
+
+                busL *= slotGain * panGainL;
+                busR *= slotGain * panGainR;
+
+                const float fL = safeLimit(busL);
+                const float fR = safeLimit(busR);
+                outL[offset + i] = fL;
+                outR[offset + i] = fR;
+                blockPeakL = std::max(blockPeakL, std::abs(fL));
+                blockPeakR = std::max(blockPeakR, std::abs(fR));
+            }
         }
 
         offset += chunk;
@@ -1463,10 +1527,7 @@ EngineTelemetry Nl3Engine::getTelemetry() const noexcept
         if (ln.active)
             ++t.activeLogicalNotes;
     }
-    for (const auto &v : pool_) {
-        if (v.isActive())
-            ++t.activeVoices;
-    }
+    t.activeVoices = activeVoiceCount_;
     t.peakL = peakL_;
     t.peakR = peakR_;
     t.morphWheel = static_cast<float>((prog_.core[P_ACT_WHEEL] != 0) ? wheel_ : 0.0);
@@ -1475,18 +1536,8 @@ EngineTelemetry Nl3Engine::getTelemetry() const noexcept
     t.morphKeyboard = static_cast<float>(lastKbdMorph_);
     t.rawModWheel = static_cast<float>(wheel_);
     t.rawPitchBend = static_cast<float>(pitchBend_);
-    uint64_t lo = 0;
-    uint64_t hi = 0;
-    int noteIdx = 0;
-    std::for_each(physicalKeyDown_.begin(), physicalKeyDown_.end(), [&](bool down) {
-        if (down && noteIdx < 64)
-            lo |= (1ULL << noteIdx);
-        if (down && noteIdx >= 64)
-            hi |= (1ULL << (noteIdx - 64));
-        ++noteIdx;
-    });
-    t.heldNotesLo = lo;
-    t.heldNotesHi = hi;
+    t.heldNotesLo = heldNotesLo_;
+    t.heldNotesHi = heldNotesHi_;
     t.arpMaskStep = arp_.currentMaskStep();
     t.lastPlayedNote = lastPlayedNote_;
     t.chordLearning = chordLearnActive_;

@@ -128,6 +128,7 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
         tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
 
     buildControlDefs();
+    editViews_.setOpaque(true);
     addChildComponent(editViews_);
 
     suite::SuiteToolbar::Callbacks tbCb;
@@ -370,7 +371,7 @@ void OpenAmNl3Editor::ensureStaticCache(float physScale)
     bgCacheScale_ = clamped;
     const int w = std::max(1, static_cast<int>(std::ceil(nl3ui::PANEL_W * clamped)));
     const int h = std::max(1, static_cast<int>(std::ceil(nl3ui::PANEL_H * clamped)));
-    bgCache_ = juce::Image(juce::Image::ARGB, w, h, true);
+    bgCache_ = juce::Image(juce::Image::RGB, w, h, false);
     juce::Graphics ig(bgCache_);
     ig.addTransform(juce::AffineTransform::scale(clamped));
     paintStaticFrontLayer(ig);
@@ -605,7 +606,7 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
     drawMultiFilterIcons(g, {418.0f, 155.2f});
     drawLabel(g, "Filt.Env", {418.0f, 173.4f}, 1.6f, col::inkShiftGrey, Face::archivoCond);
 
-    // Draw all 26 encoder radial scales & primary/shift labels onto static cache
+    // Draw all 26 encoder radial scales, primary/shift labels, and static collar bases onto static cache
     for (const auto &enc : encoders_) {
         drawEncoderScaleMarks(g, enc.centerMm, enc.scale, enc.radiusScale);
         const float lblY = enc.centerMm.y + (10.5f * enc.radiusScale);
@@ -615,7 +616,12 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
             drawLabel(g, enc.shiftLabel, {enc.centerMm.x + (enc.hasShiftLed ? 2.2f : 0.0f), shiftY},
                       1.68f, col::inkShiftGrey, Face::archivoCond);
         }
+        drawEncoderBaseStatic(g, enc.centerMm, enc.radiusScale);
     }
+
+    // Bake all 46 unpressed, unhovered, unhighlighted sculpted buttons onto static cache
+    for (const auto &b : buttons_)
+        drawSculptedButton(g, b.centerMm, b.style, false, false, false, b.capLabel);
 }
 
 void OpenAmNl3Editor::paint(juce::Graphics &g)
@@ -625,266 +631,373 @@ void OpenAmNl3Editor::paint(juce::Graphics &g)
     const juce::Rectangle<int> panelArea(0, topH, getWidth(), std::max(1, getHeight() - topH - botH));
     const float panelScale = static_cast<float>(panelArea.getWidth()) / static_cast<float>(nl3ui::PANEL_W);
     const float physScale = static_cast<float>(g.getInternalContext().getPhysicalPixelScaleFactor());
-    ensureStaticCache(physScale);
+    ensureStaticCache(panelScale * physScale);
 
-    // Clip to hardware panel area so top/bottom suite chrome never overlaps or distorts the Dec 15 panel
+    // Clip to hardware panel area so top/bottom suite chrome never overlaps or distorts the panel
     juce::Graphics::ScopedSaveState ss(g);
     g.reduceClipRegion(panelArea);
-    g.addTransform(juce::AffineTransform::translation(0.0f, static_cast<float>(topH)));
+    const auto clipEditor = g.getClipBounds();
+    if (clipEditor.isEmpty())
+        return;
 
-    const juce::Rectangle<float> fullPanelRect(0.0f, 0.0f,
-                                               static_cast<float>(nl3ui::PANEL_W) * panelScale,
-                                               static_cast<float>(nl3ui::PANEL_H) * panelScale);
-    g.drawImage(bgCache_, fullPanelRect);
+    g.addTransform(juce::AffineTransform::translation(0.0f, static_cast<float>(topH)));
+    const float invScale = 1.0f / std::max(0.01f, panelScale);
+    const juce::Rectangle<float> clipPanelPx(
+        static_cast<float>(clipEditor.getX()) * invScale,
+        static_cast<float>(clipEditor.getY() - topH) * invScale,
+        static_cast<float>(clipEditor.getWidth()) * invScale,
+        static_cast<float>(clipEditor.getHeight()) * invScale);
+    const juce::Rectangle<float> clipMm(
+        clipPanelPx.getX() / nl3ui::MM, clipPanelPx.getY() / nl3ui::MM,
+        clipPanelPx.getWidth() / nl3ui::MM, clipPanelPx.getHeight() / nl3ui::MM);
+
+    // Blit only the dirty intersection of bgCache_ (avoids full-frame copy on partial repaints)
+    const juce::Rectangle<float> fullLogical(0.0f, 0.0f, static_cast<float>(nl3ui::PANEL_W), static_cast<float>(nl3ui::PANEL_H));
+    const auto dirtyLogical = clipPanelPx.expanded(2.0f).getIntersection(fullLogical);
+    if (!dirtyLogical.isEmpty()) {
+        const float sx = static_cast<float>(bgCache_.getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+        const float sy = static_cast<float>(bgCache_.getHeight()) / static_cast<float>(nl3ui::PANEL_H);
+        const int srcX = std::clamp(static_cast<int>(std::floor(dirtyLogical.getX() * sx)), 0, bgCache_.getWidth() - 1);
+        const int srcY = std::clamp(static_cast<int>(std::floor(dirtyLogical.getY() * sy)), 0, bgCache_.getHeight() - 1);
+        const int srcR = std::clamp(static_cast<int>(std::ceil(dirtyLogical.getRight() * sx)), srcX + 1, bgCache_.getWidth());
+        const int srcB = std::clamp(static_cast<int>(std::ceil(dirtyLogical.getBottom() * sy)), srcY + 1, bgCache_.getHeight());
+        juce::Graphics::ScopedSaveState qs(g);
+        g.setColour(juce::Colours::white);
+        g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        const auto subBg = bgCache_.getClippedImage({srcX, srcY, srcR - srcX, srcB - srcY});
+        const juce::Rectangle<float> dstRect(
+            static_cast<float>(srcX) / sx * panelScale,
+            static_cast<float>(srcY) / sy * panelScale,
+            static_cast<float>(srcR - srcX) / sx * panelScale,
+            static_cast<float>(srcB - srcY) / sy * panelScale);
+        g.drawImage(subBg, dstRect);
+    }
 
     // Switch into logical 1840x990 coordinate space for all dynamic hardware renderers
     g.addTransform(juce::AffineTransform::scale(panelScale));
 
-    paintDynamicTopBar(g);
-    if (uiPage_ == 0)
-        paintDynamicFrontBody(g);
-    if (keyboardVisible_)
-        paintDynamicPerformanceDeck(g);
+    if (clipMm.getY() < 68.0f)
+        paintDynamicTopBar(g, clipMm);
+    if (uiPage_ == 0 && clipMm.getBottom() > 64.0f && clipPanelPx.getY() < 775.0f)
+        paintDynamicFrontBody(g, clipMm);
+    if (keyboardVisible_ && clipPanelPx.getBottom() > 765.0f)
+        paintDynamicPerformanceDeck(g, clipPanelPx);
 }
 
-void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g)
+void OpenAmNl3Editor::repaintPanelMm(juce::Rectangle<float> mmRect)
+{
+    repaintPanelPx({mmRect.getX() * nl3ui::MM, mmRect.getY() * nl3ui::MM,
+                    mmRect.getWidth() * nl3ui::MM, mmRect.getHeight() * nl3ui::MM});
+}
+
+void OpenAmNl3Editor::repaintPanelPx(juce::Rectangle<float> pxRect)
+{
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
+    const int topH = topChromeHeight();
+    const juce::Rectangle<float> edRect(pxRect.getX() * scale, static_cast<float>(topH) + pxRect.getY() * scale,
+                                        pxRect.getWidth() * scale, pxRect.getHeight() * scale);
+    repaint(edRect.getSmallestIntegerContainer().expanded(2));
+}
+
+void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g, juce::Rectangle<float> clipMm)
 {
     using namespace nl3ui;
     const auto tel = proc_.getTelemetry();
+    const auto visiblePt = [&](juce::Point<float> p, float padMm) {
+        return clipMm.intersects(juce::Rectangle<float>(p.x - padMm, p.y - padMm, padMm * 2.0f, padMm * 2.0f));
+    };
 
     // 1. 6 Top-Row White-Pointer Performance Knobs
     const bool stackOn = (proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) != 0);
     for (size_t i = 0; i < topKnobs_.size(); ++i) {
         const auto &k = topKnobs_[i];
+        if (!visiblePt(k.centerMm, 10.0f))
+            continue;
         const int pid = resolveTopKnobParam(static_cast<int>(i));
         const auto info = nl3::getParamInfo(pid);
         const int val = proc_.getEffectiveParamValue(pid);
         const float norm = static_cast<float>(val - info.minVal) / static_cast<float>(std::max(1, info.maxVal - info.minVal));
-        const bool locked = proc_.midiCc.isLocked(proc_.paramIdAt(pid));
+        const bool locked = proc_.isParamLocked(pid);
         const bool dimmed = (!stackOn && (i == 4 || i == 5));
         drawTopPointerKnob(g, k.centerMm, norm, k.masterWedge, static_cast<int>(i) == hoveredTopKnob_, locked, dimmed);
     }
 
+    auto drawLedIfVis = [&](juce::Point<float> p, bool isGreen, float lvl) {
+        if (visiblePt(p, 4.5f))
+            drawCircularLed(g, p, isGreen, lvl);
+    };
+
     // 2. Top-Left Status LEDs
     const float midiLed = frozenSnapshot_ ? demoMidiIn_ : (tel.activeLogicalNotes > 0 ? 1.0f : 0.0f);
-    drawCircularLed(g, {42.0f, 26.5f}, false, midiLed);
+    drawLedIfVis({42.0f, 26.5f}, false, midiLed);
 
     // ACTIVE DEVICE 3 green LEDs
-    drawCircularLed(g, {22.0f, 47.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_PSTICK) ? 1.0f : 0.0f);
-    drawCircularLed(g, {22.0f, 52.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_SPEDAL) ? 1.0f : 0.0f);
-    drawCircularLed(g, {22.0f, 57.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_WHEEL) ? 1.0f : 0.0f);
+    drawLedIfVis({22.0f, 47.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_PSTICK) ? 1.0f : 0.0f);
+    drawLedIfVis({22.0f, 52.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_SPEDAL) ? 1.0f : 0.0f);
+    drawLedIfVis({22.0f, 57.6f}, true, proc_.getEffectiveParamValue(nl3::P_ACT_WHEEL) ? 1.0f : 0.0f);
 
     // Octave Shift 5 green LEDs (-2..+2)
     const int oct = proc_.getEffectiveParamValue(nl3::P_OCTAVE_SHIFT);
     for (int i = 0; i < 5; ++i)
-        drawCircularLed(g, {40.3f + static_cast<float>(i) * 3.2f, 45.8f}, true, (oct == i) ? 1.0f : 0.0f);
+        drawLedIfVis({40.3f + static_cast<float>(i) * 3.2f, 45.8f}, true, (oct == i) ? 1.0f : 0.0f);
 
     // Performance Column LEDs
     const int vibSrc = proc_.getEffectiveParamValue(nl3::P_VIB_SOURCE);
-    drawCircularLed(g, {60.2f, 41.5f}, false, vibSrc == 1 ? 1.0f : 0.0f);
-    drawCircularLed(g, {60.2f, 47.0f}, false, vibSrc == 2 ? 1.0f : 0.0f);
+    drawLedIfVis({60.2f, 41.5f}, false, vibSrc == 1 ? 1.0f : 0.0f);
+    drawLedIfVis({60.2f, 47.0f}, false, vibSrc == 2 ? 1.0f : 0.0f);
 
-    drawCircularLed(g, {81.4f, 41.5f}, false, proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) ? 1.0f : 0.0f);
-    drawCircularLed(g, {81.4f, 47.0f}, false, proc_.getEffectiveParamValue(nl3::P_ARP_RUN) ? 1.0f : 0.0f);
+    drawLedIfVis({81.4f, 41.5f}, false, proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) ? 1.0f : 0.0f);
+    drawLedIfVis({81.4f, 47.0f}, false, proc_.getEffectiveParamValue(nl3::P_ARP_RUN) ? 1.0f : 0.0f);
 
     const bool chordOn = proc_.getEffectiveParamValue(nl3::P_CHORD_MEM) != 0 || tel.chordLearning || tel.stackLearning;
-    drawCircularLed(g, {104.0f, 24.5f}, false, chordOn ? 1.0f : 0.0f);
-    drawCircularLed(g, {104.0f, 45.4f}, false, proc_.getEffectiveParamValue(nl3::P_KB_HOLD) ? 1.0f : 0.0f);
+    drawLedIfVis({104.0f, 24.5f}, false, chordOn ? 1.0f : 0.0f);
+    drawLedIfVis({104.0f, 45.4f}, false, proc_.getEffectiveParamValue(nl3::P_KB_HOLD) ? 1.0f : 0.0f);
 
     const int glide = proc_.getEffectiveParamValue(nl3::P_GLIDE_MODE);
-    drawCircularLed(g, {119.8f, 41.5f}, false, glide == 1 ? 1.0f : 0.0f);
-    drawCircularLed(g, {119.8f, 47.0f}, false, glide == 2 ? 1.0f : 0.0f);
+    drawLedIfVis({119.8f, 41.5f}, false, glide == 1 ? 1.0f : 0.0f);
+    drawLedIfVis({119.8f, 47.0f}, false, glide == 2 ? 1.0f : 0.0f);
 
     const bool mono = proc_.getEffectiveParamValue(nl3::P_MONO_MODE) != 0;
     const int prio = proc_.getEffectiveParamValue(nl3::P_MONO_ALLOC);
-    drawCircularLed(g, {142.4f, 24.5f}, false, mono ? 1.0f : 0.0f);
-    drawCircularLed(g, {138.8f, 44.6f}, false, (mono && prio == 1) ? 1.0f : 0.0f);
-    drawCircularLed(g, {146.0f, 44.6f}, false, (mono && prio == 2) ? 1.0f : 0.0f);
-    drawCircularLed(g, {136.0f, 49.4f}, false, proc_.getEffectiveParamValue(nl3::P_LEGATO_MODE) ? 1.0f : 0.0f);
+    drawLedIfVis({142.4f, 24.5f}, false, mono ? 1.0f : 0.0f);
+    drawLedIfVis({138.8f, 44.6f}, false, (mono && prio == 1) ? 1.0f : 0.0f);
+    drawLedIfVis({146.0f, 44.6f}, false, (mono && prio == 2) ? 1.0f : 0.0f);
+    drawLedIfVis({136.0f, 49.4f}, false, proc_.getEffectiveParamValue(nl3::P_LEGATO_MODE) ? 1.0f : 0.0f);
 
     // Dual Unison Green LEDs (NL3 UNISON & NL2 UNISON, razor-symmetric under knobs)
-    drawCircularLed(g, {162.5f,  43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) ? 1.0f : 0.0f);
-    drawCircularLed(g, {186.75f, 43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) ? 1.0f : 0.0f);
+    drawLedIfVis({162.5f,  43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) ? 1.0f : 0.0f);
+    drawLedIfVis({186.75f, 43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) ? 1.0f : 0.0f);
 
     // Compare LED + Page Switcher Green LEDs (positioned cleanly directly above FRONT / EDIT caps)
-    drawCircularLed(g, {296.5f, 49.6f}, false, proc_.isComparing() ? 1.0f : 0.0f);
-    drawCircularLed(g, {380.0f, 45.2f}, true, uiPage_ == 0 ? 1.0f : 0.0f);
-    drawCircularLed(g, {412.0f, 45.2f}, true, uiPage_ == 1 ? 1.0f : 0.0f);
+    drawLedIfVis({296.5f, 49.6f}, false, proc_.isComparing() ? 1.0f : 0.0f);
+    drawLedIfVis({380.0f, 45.2f}, true, uiPage_ == 0 ? 1.0f : 0.0f);
+    drawLedIfVis({412.0f, 45.2f}, true, uiPage_ == 1 ? 1.0f : 0.0f);
 
     // 3. 2x16 Backlit Green LCD & Large Dimpled Rotary Dial
-    juce::String l1, l2;
-    computeLcdLines(l1, l2);
-    drawGreenLcd(g, LCD_BEZEL_MM, l1, l2, hoveredLcd_);
-    drawRotaryDial(g, ROTARY_DIAL_MM, dialAngleRad_, hoveredDial_);
+    if (clipMm.intersects(LCD_BEZEL_MM.expanded(12.0f))) {
+        juce::String l1, l2;
+        computeLcdLines(l1, l2);
+        drawGreenLcd(g, LCD_BEZEL_MM, l1, l2, hoveredLcd_);
+    }
+    if (visiblePt(ROTARY_DIAL_MM, 13.0f))
+        drawRotaryDial(g, ROTARY_DIAL_MM, dialAngleRad_, hoveredDial_);
 
     // 4. All Top-Bar Buttons (y < 65 mm)
     for (size_t i = 0; i < buttons_.size(); ++i) {
         const auto &b = buttons_[i];
         if (b.centerMm.y >= 65.0f)
             continue;
+        if (!clipMm.intersects(buttonBoundsMm(b.centerMm, b.style).expanded(2.0f)))
+            continue;
+        const bool down = (static_cast<int>(i) == pressedBtn_);
+        const bool hov = (static_cast<int>(i) == hoveredBtn_);
         const bool activeHi = (b.actionId == ACT_PAGE_FRONT && uiPage_ == 0)
                            || (b.actionId == ACT_PAGE_EDIT && uiPage_ == 1)
                            || (b.actionId == ACT_COMPARE && proc_.isComparing());
-        drawSculptedButton(g, b.centerMm, b.style, static_cast<int>(i) == pressedBtn_,
-                           static_cast<int>(i) == hoveredBtn_, activeHi, b.capLabel);
+        if (!down && !hov && !activeHi)
+            continue;
+        drawSculptedButton(g, b.centerMm, b.style, down, hov, activeHi, b.capLabel);
     }
 }
 
-void OpenAmNl3Editor::paintDynamicFrontBody(juce::Graphics &g)
+void OpenAmNl3Editor::paintDynamicFrontBody(juce::Graphics &g, juce::Rectangle<float> clipMm)
 {
     using namespace nl3ui;
     const auto tel = proc_.getTelemetry();
     const uint8_t mutes = proc_.getSectionMuteMask();
+    const auto visiblePt = [&](juce::Point<float> p, float padMm) {
+        return clipMm.intersects(juce::Rectangle<float>(p.x - padMm, p.y - padMm, padMm * 2.0f, padMm * 2.0f));
+    };
 
-    // 1. All 26 15-LED Ring Encoders (with live Wheel/AT Morph tracking & Morph Assign span!)
-    const nl3::Program snap = proc_.getCurrentProgramSnapshot();
-    nl3::MorphSources liveSrc;
-    liveSrc.wheel = tel.morphWheel;
-    liveSrc.atouch = tel.morphAtouch;
-    liveSrc.velocity = monitorMode_ ? tel.morphVelocity : 0.0;
-    liveSrc.keyboard = monitorMode_ ? tel.morphKeyboard : 0.0;
-    nl3::ResolvedMorphValues morphed;
-    morphed.evaluate(snap, liveSrc);
-
-    for (size_t i = 0; i < encoders_.size(); ++i) {
-        const auto &enc = encoders_[i];
-        const int basePid = resolveBaseEncoderParam(static_cast<int>(i));
-        const int activePid = resolveEncoderParam(static_cast<int>(i));
-        const auto bm = nl3::getParamInfo(basePid);
-        const double span = static_cast<double>(std::max(1, bm.maxVal - bm.minVal));
-        const int rawBase = proc_.getEffectiveParamValue(basePid);
-        const int scaledBase = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(rawBase - bm.minVal) * 127.0 / span)), 0, 127);
-        const double rawLive = morphed.slotVal[static_cast<size_t>(enc.morphSlot)];
-        const int scaledLive = std::clamp(
-            static_cast<int>(std::lround((rawLive - static_cast<double>(bm.minVal)) * 127.0 / span)), 0, 127);
-
-        RingState st;
-        st.baseVal = scaledBase;
-        st.liveVal = scaledLive;
-        st.morphAssign = (morphAssignGrp_ >= 0);
-        if (morphAssignGrp_ >= 0) {
-            const int rawDelta = proc_.getEffectiveParamValue(nl3::morphParamId(morphAssignGrp_, enc.morphSlot));
-            st.morphDelta = static_cast<int>(std::lround(static_cast<double>(rawDelta) * 127.0 / span));
-        }
-        st.hovered = (static_cast<int>(i) == hoveredEnc_);
-        st.locked = proc_.midiCc.isLocked(proc_.paramIdAt(activePid));
-        drawLedRingEncoder(g, enc.centerMm, enc.colorClass, st, enc.radiusScale);
-
-        if (enc.hasShiftLed && enc.shiftBoolParam >= 0) {
-            const bool lit = proc_.getEffectiveParamValue(enc.shiftBoolParam) != 0;
-            const float ledY = enc.centerMm.y + (enc.radiusScale < 0.95f ? 12.2f : 13.3f);
-            drawCircularLed(g, {enc.centerMm.x - 5.2f, ledY}, false, lit ? 1.0f : 0.0f);
+    // 1. All 26 15-LED Ring Encoders (only evaluate morph snapshot if at least one encoder intersects clip)
+    bool anyEncVisible = false;
+    for (const auto &enc : encoders_) {
+        if (visiblePt(enc.centerMm, 15.0f * enc.radiusScale)) {
+            anyEncVisible = true;
+            break;
         }
     }
+    if (anyEncVisible) {
+        const nl3::Program snap = proc_.getCurrentProgramSnapshot();
+        nl3::MorphSources liveSrc;
+        liveSrc.wheel = tel.morphWheel;
+        liveSrc.atouch = tel.morphAtouch;
+        liveSrc.velocity = monitorMode_ ? tel.morphVelocity : 0.0;
+        liveSrc.keyboard = monitorMode_ ? tel.morphKeyboard : 0.0;
+        nl3::ResolvedMorphValues morphed;
+        morphed.evaluate(snap, liveSrc);
+
+        for (size_t i = 0; i < encoders_.size(); ++i) {
+            const auto &enc = encoders_[i];
+            if (!visiblePt(enc.centerMm, 15.0f * enc.radiusScale))
+                continue;
+            const int basePid = resolveBaseEncoderParam(static_cast<int>(i));
+            const int activePid = resolveEncoderParam(static_cast<int>(i));
+            const auto bm = nl3::getParamInfo(basePid);
+            const double span = static_cast<double>(std::max(1, bm.maxVal - bm.minVal));
+            const int rawBase = proc_.getEffectiveParamValue(basePid);
+            const int scaledBase = std::clamp(
+                static_cast<int>(std::lround(static_cast<double>(rawBase - bm.minVal) * 127.0 / span)), 0, 127);
+            const double rawLive = morphed.slotVal[static_cast<size_t>(enc.morphSlot)];
+            const int scaledLive = std::clamp(
+                static_cast<int>(std::lround((rawLive - static_cast<double>(bm.minVal)) * 127.0 / span)), 0, 127);
+
+            RingState st;
+            st.baseVal = scaledBase;
+            st.liveVal = scaledLive;
+            st.morphAssign = (morphAssignGrp_ >= 0);
+            if (morphAssignGrp_ >= 0) {
+                const int rawDelta = proc_.getEffectiveParamValue(nl3::morphParamId(morphAssignGrp_, enc.morphSlot));
+                st.morphDelta = static_cast<int>(std::lround(static_cast<double>(rawDelta) * 127.0 / span));
+            }
+            st.hovered = (static_cast<int>(i) == hoveredEnc_);
+            st.locked = proc_.isParamLocked(activePid);
+            st.capAngleRad = (i < encCapAngles_.size()) ? encCapAngles_[i] : 0.0f;
+            drawLedRingEncoder(g, enc.centerMm, enc.colorClass, st, enc.radiusScale, true);
+
+            if (enc.hasShiftLed && enc.shiftBoolParam >= 0) {
+                const bool lit = proc_.getEffectiveParamValue(enc.shiftBoolParam) != 0;
+                const float ledY = enc.centerMm.y + (enc.radiusScale < 0.95f ? 12.2f : 13.3f);
+                drawCircularLed(g, {enc.centerMm.x - 5.2f, ledY}, false, lit ? 1.0f : 0.0f);
+            }
+        }
+    }
+
+    auto drawLedIfVis = [&](juce::Point<float> p, bool isGreen, float lvl) {
+        if (visiblePt(p, 4.5f))
+            drawCircularLed(g, p, isGreen, lvl);
+    };
+    auto drawWinIfVis = [&](juce::Point<float> p, int idx, bool dimMuted = false) {
+        if (visiblePt(p, 7.5f))
+            draw2x3ArrowWindow(g, p, idx, dimMuted);
+    };
 
     // 2. MORPH ASSIGN 4 Green LEDs (lit if any slot in group != 0 or actively assigning!)
     static constexpr int MORPH_BTNS[4] = {nl3::MORPH_VELOCITY, nl3::MORPH_KEYBOARD, nl3::MORPH_ATOUCH, nl3::MORPH_WHEEL};
     static constexpr float MORPH_Y[4] = {81.6f, 94.8f, 108.0f, 121.2f};
-    for (int m = 0; m < 4; ++m) {
-        const int grp = MORPH_BTNS[m];
-        bool hasAny = (morphAssignGrp_ == grp);
-        for (int s = 0; s < nl3::N_MORPH_SLOTS && !hasAny; ++s) {
-            if (proc_.getEffectiveParamValue(nl3::morphParamId(grp, s)) != 0)
-                hasAny = true;
+    if (clipMm.getX() < 20.0f) {
+        for (int m = 0; m < 4; ++m) {
+            if (!visiblePt({12.0f, MORPH_Y[m]}, 4.5f))
+                continue;
+            const int grp = MORPH_BTNS[m];
+            bool hasAny = (morphAssignGrp_ == grp);
+            for (int s = 0; s < nl3::N_MORPH_SLOTS && !hasAny; ++s) {
+                if (proc_.getEffectiveParamValue(nl3::morphParamId(grp, s)) != 0)
+                    hasAny = true;
+            }
+            drawCircularLed(g, {12.0f, MORPH_Y[m]}, true, hasAny ? 1.0f : 0.0f);
         }
-        drawCircularLed(g, {12.0f, MORPH_Y[m]}, true, hasAny ? 1.0f : 0.0f);
     }
 
-    // 3. Live Green LFO 1 / LFO 2 / Mod Env Activity LEDs
-    const float l1Pulse = frozenSnapshot_ ? demoLfo1_ : (0.5f + 0.5f * std::sin(liveLfoPhase1_));
-    const float l2Pulse = frozenSnapshot_ ? demoLfo2_ : (0.5f + 0.5f * std::sin(liveLfoPhase2_));
-    const float mePulse = frozenSnapshot_ ? demoModEnv_ : (tel.activeLogicalNotes > 0 ? 0.85f : 0.0f);
-    drawCircularLed(g, {63.2f,  74.4f}, true, l1Pulse);
-    drawCircularLed(g, {63.2f, 110.6f}, true, l2Pulse);
-    drawCircularLed(g, {66.3f, 146.8f}, true, mePulse);
+    // 3. Live Green LFO 1 / LFO 2 / Mod Env Activity LEDs (dim when amount == 0 & unmodulated or muted!)
+    const int l1AmtNow = proc_.getEffectiveParamValue(nl3::P_LFO1_AMT);
+    const int l2AmtNow = proc_.getEffectiveParamValue(nl3::P_LFO2_AMT);
+    const bool menvToLfo1 = (proc_.getEffectiveParamValue(nl3::P_MENV_DEST) == 11
+                             && proc_.getEffectiveParamValue(nl3::P_MENV_AMT) > 0
+                             && (mutes & nl3::MUTE_MENV) == 0);
+    const bool l1Active = ((mutes & nl3::MUTE_LFO1) == 0) && (l1AmtNow > 0 || menvToLfo1);
+    const bool l2Active = ((mutes & nl3::MUTE_LFO2) == 0) && (l2AmtNow > 0);
+    const float l1Pulse = frozenSnapshot_ ? demoLfo1_ : (l1Active ? (0.5f + 0.5f * std::sin(liveLfoPhase1_)) : 0.0f);
+    const float l2Pulse = frozenSnapshot_ ? demoLfo2_ : (l2Active ? (0.5f + 0.5f * std::sin(liveLfoPhase2_)) : 0.0f);
+    const float mePulse = frozenSnapshot_ ? demoModEnv_
+                                          : (((mutes & nl3::MUTE_MENV) == 0 && tel.activeLogicalNotes > 0) ? 0.85f : 0.0f);
+    drawLedIfVis({63.2f,  74.4f}, true, l1Pulse);
+    drawLedIfVis({63.2f, 110.6f}, true, l2Pulse);
+    drawLedIfVis({66.3f, 146.8f}, true, mePulse);
 
     // 4. All 2x3 Green Triangular Selector Windows & Destination 1/2 LEDs (zero overlap with SHAPE!)
     // LFO 1
-    draw2x3ArrowWindow(g, {82.2f,  84.8f}, proc_.getEffectiveParamValue(nl3::P_LFO1_WAVE));
+    drawWinIfVis({82.2f, 84.8f}, proc_.getEffectiveParamValue(nl3::P_LFO1_WAVE));
     const int l1kbs = proc_.getEffectiveParamValue(nl3::P_LFO1_ENV_KBS);
-    drawCircularLed(g, {75.5f, 100.0f}, false, l1kbs == 1 ? 1.0f : 0.0f);
-    drawCircularLed(g, {89.0f, 100.0f}, false, l1kbs == 2 ? 1.0f : 0.0f);
+    drawLedIfVis({75.5f, 100.0f}, false, l1kbs == 1 ? 1.0f : 0.0f);
+    drawLedIfVis({89.0f, 100.0f}, false, l1kbs == 2 ? 1.0f : 0.0f);
 
     const int l1d = proc_.getEffectiveParamValue(nl3::P_LFO1_DEST);
     const int l1Win = (l1d < 9) ? (l1d / 3) : (l1d - 6);
-    draw2x3ArrowWindow(g, {110.5f, 84.8f}, l1Win, (mutes & nl3::MUTE_LFO1) != 0);
-    drawCircularLed(g, {102.2f, 75.4f}, true, (l1d < 9 && (l1d % 3 == 0 || l1d % 3 == 2)) ? 1.0f : 0.0f);
-    drawCircularLed(g, {106.8f, 75.4f}, true, (l1d < 9 && (l1d % 3 == 1 || l1d % 3 == 2)) ? 1.0f : 0.0f);
-    drawCircularLed(g, {104.2f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_LFO1_MONO) ? 1.0f : 0.0f);
+    drawWinIfVis({110.5f, 84.8f}, l1Win, (mutes & nl3::MUTE_LFO1) != 0);
+    drawLedIfVis({102.2f, 75.4f}, true, (l1d < 9 && (l1d % 3 == 0 || l1d % 3 == 2)) ? 1.0f : 0.0f);
+    drawLedIfVis({106.8f, 75.4f}, true, (l1d < 9 && (l1d % 3 == 1 || l1d % 3 == 2)) ? 1.0f : 0.0f);
+    drawLedIfVis({104.2f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_LFO1_MONO) ? 1.0f : 0.0f);
 
     // LFO 2
-    draw2x3ArrowWindow(g, {82.2f, 121.0f}, proc_.getEffectiveParamValue(nl3::P_LFO2_WAVE));
+    drawWinIfVis({82.2f, 121.0f}, proc_.getEffectiveParamValue(nl3::P_LFO2_WAVE));
     const int l2kbs = proc_.getEffectiveParamValue(nl3::P_LFO2_ENV_KBS);
-    drawCircularLed(g, {75.5f, 136.2f}, false, l2kbs == 1 ? 1.0f : 0.0f);
-    drawCircularLed(g, {89.0f, 136.2f}, false, l2kbs == 2 ? 1.0f : 0.0f);
+    drawLedIfVis({75.5f, 136.2f}, false, l2kbs == 1 ? 1.0f : 0.0f);
+    drawLedIfVis({89.0f, 136.2f}, false, l2kbs == 2 ? 1.0f : 0.0f);
 
     const int l2d = proc_.getEffectiveParamValue(nl3::P_LFO2_DEST);
     const int l2Win = (l2d < 9) ? (l2d / 3) : (l2d - 6);
-    draw2x3ArrowWindow(g, {110.5f, 121.0f}, l2Win, (mutes & nl3::MUTE_LFO2) != 0);
-    drawCircularLed(g, {102.2f, 111.6f}, true, (l2d < 9 && (l2d % 3 == 0 || l2d % 3 == 2)) ? 1.0f : 0.0f);
-    drawCircularLed(g, {106.8f, 111.6f}, true, (l2d < 9 && (l2d % 3 == 1 || l2d % 3 == 2)) ? 1.0f : 0.0f);
-    drawCircularLed(g, {104.2f, 136.2f}, false, proc_.getEffectiveParamValue(nl3::P_LFO2_MONO) ? 1.0f : 0.0f);
+    drawWinIfVis({110.5f, 121.0f}, l2Win, (mutes & nl3::MUTE_LFO2) != 0);
+    drawLedIfVis({102.2f, 111.6f}, true, (l2d < 9 && (l2d % 3 == 0 || l2d % 3 == 2)) ? 1.0f : 0.0f);
+    drawLedIfVis({106.8f, 111.6f}, true, (l2d < 9 && (l2d % 3 == 1 || l2d % 3 == 2)) ? 1.0f : 0.0f);
+    drawLedIfVis({104.2f, 136.2f}, false, proc_.getEffectiveParamValue(nl3::P_LFO2_MONO) ? 1.0f : 0.0f);
 
     // MOD ENV
     const int md = proc_.getEffectiveParamValue(nl3::P_MENV_DEST);
     const int mWin = (md < 9) ? (md / 3) : (md - 6);
-    draw2x3ArrowWindow(g, {110.5f, 156.8f}, mWin, (mutes & nl3::MUTE_MENV) != 0);
-    drawCircularLed(g, {102.2f, 147.4f}, true, (md < 9 && (md % 3 == 0 || md % 3 == 2)) ? 1.0f : 0.0f);
-    drawCircularLed(g, {106.8f, 147.4f}, true, (md < 9 && (md % 3 == 1 || md % 3 == 2)) ? 1.0f : 0.0f);
-    drawCircularLed(g, {103.8f, 172.0f}, false, proc_.getEffectiveParamValue(nl3::P_MENV_REPEAT) ? 1.0f : 0.0f);
+    drawWinIfVis({110.5f, 156.8f}, mWin, (mutes & nl3::MUTE_MENV) != 0);
+    drawLedIfVis({102.2f, 147.4f}, true, (md < 9 && (md % 3 == 0 || md % 3 == 2)) ? 1.0f : 0.0f);
+    drawLedIfVis({106.8f, 147.4f}, true, (md < 9 && (md % 3 == 1 || md % 3 == 2)) ? 1.0f : 0.0f);
+    drawLedIfVis({103.8f, 172.0f}, false, proc_.getEffectiveParamValue(nl3::P_MENV_REPEAT) ? 1.0f : 0.0f);
 
     // OSC 1 & OSC 2
-    draw2x3ArrowWindow(g, {173.2f, 83.2f}, proc_.getEffectiveParamValue(nl3::P_OSC1_WAVE), (mutes & nl3::MUTE_OSC1) != 0);
-    drawCircularLed(g, {162.8f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_OSC1_SYNC) ? 1.0f : 0.0f);
+    drawWinIfVis({173.2f, 83.2f}, proc_.getEffectiveParamValue(nl3::P_OSC1_WAVE), (mutes & nl3::MUTE_OSC1) != 0);
+    drawLedIfVis({162.8f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_OSC1_SYNC) ? 1.0f : 0.0f);
 
-    drawCircularLed(g, {195.2f, 75.2f}, true,  proc_.getEffectiveParamValue(nl3::P_OSC2_PARTIAL) ? 1.0f : 0.0f);
-    drawCircularLed(g, {195.2f, 93.2f}, false, proc_.getEffectiveParamValue(nl3::P_OSC2_KBT_OFF) ? 1.0f : 0.0f);
-    draw2x3ArrowWindow(g, {240.0f, 83.2f}, proc_.getEffectiveParamValue(nl3::P_OSC2_WAVE), (mutes & nl3::MUTE_OSC2) != 0);
-    drawCircularLed(g, {229.6f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_OSC2_SYNC) ? 1.0f : 0.0f);
+    drawLedIfVis({195.2f, 75.2f}, true,  proc_.getEffectiveParamValue(nl3::P_OSC2_PARTIAL) ? 1.0f : 0.0f);
+    drawLedIfVis({195.2f, 93.2f}, false, proc_.getEffectiveParamValue(nl3::P_OSC2_KBT_OFF) ? 1.0f : 0.0f);
+    drawWinIfVis({240.0f, 83.2f}, proc_.getEffectiveParamValue(nl3::P_OSC2_WAVE), (mutes & nl3::MUTE_OSC2) != 0);
+    drawLedIfVis({229.6f, 100.0f}, false, proc_.getEffectiveParamValue(nl3::P_OSC2_SYNC) ? 1.0f : 0.0f);
 
     // 3-Digit Ruby-Red 7-Segment Pitch LED
-    juce::String pitchStr;
-    formatPitch7Seg(pitchStr);
-    drawPitch7Seg(g, PITCH_7SEG_MM, pitchStr);
+    if (clipMm.intersects(PITCH_7SEG_MM.expanded(8.0f))) {
+        juce::String pitchStr;
+        formatPitch7Seg(pitchStr);
+        drawPitch7Seg(g, PITCH_7SEG_MM, pitchStr);
+    }
 
     // Osc Mod 2x3 Window
-    draw2x3ArrowWindow(g, {211.2f, 162.2f}, proc_.getEffectiveParamValue(nl3::P_OSCMOD_TYPE), (mutes & nl3::MUTE_OSCMOD) != 0);
+    drawWinIfVis({211.2f, 162.2f}, proc_.getEffectiveParamValue(nl3::P_OSCMOD_TYPE), (mutes & nl3::MUTE_OSCMOD) != 0);
 
     // Filter Section LEDs & 2x3 Windows
-    drawCircularLed(g, {391.5f, 116.8f}, true, proc_.getEffectiveParamValue(nl3::P_FENV_VEL) ? 1.0f : 0.0f);
+    drawLedIfVis({391.5f, 116.8f}, true, proc_.getEffectiveParamValue(nl3::P_FENV_VEL) ? 1.0f : 0.0f);
 
     const bool multiMode = proc_.getEffectiveParamValue(nl3::P_FILT_MODE) != 0;
     const int slope = proc_.getEffectiveParamValue(nl3::P_FILT1_SLOPE);
     const bool filtMuted = (mutes & nl3::MUTE_FILTER) != 0;
-    drawCircularLed(g, {291.2f, 151.0f}, false, (!multiMode && slope == 2) ? 1.0f : 0.0f);
-    drawCircularLed(g, {291.2f, 155.2f}, false, (!multiMode && slope == 1) ? 1.0f : 0.0f);
-    drawCircularLed(g, {291.2f, 159.4f}, false, (!multiMode && slope == 0) ? 1.0f : 0.0f);
-    draw2x3ArrowWindow(g, {314.5f, 155.2f}, multiMode ? -1 : proc_.getEffectiveParamValue(nl3::P_FILT1_TYPE), filtMuted);
+    drawLedIfVis({291.2f, 151.0f}, false, (!multiMode && slope == 2) ? 1.0f : 0.0f);
+    drawLedIfVis({291.2f, 155.2f}, false, (!multiMode && slope == 1) ? 1.0f : 0.0f);
+    drawLedIfVis({291.2f, 159.4f}, false, (!multiMode && slope == 0) ? 1.0f : 0.0f);
+    drawWinIfVis({314.5f, 155.2f}, multiMode ? -1 : proc_.getEffectiveParamValue(nl3::P_FILT1_TYPE), filtMuted);
 
-    drawCircularLed(g, {364.2f, 152.0f}, true,  proc_.getEffectiveParamValue(nl3::P_FILT1_KBT) ? 1.0f : 0.0f);
-    drawCircularLed(g, {364.2f, 165.4f}, false, proc_.getEffectiveParamValue(nl3::P_FILT_BYPASS) ? 1.0f : 0.0f);
+    drawLedIfVis({364.2f, 152.0f}, true,  proc_.getEffectiveParamValue(nl3::P_FILT1_KBT) ? 1.0f : 0.0f);
+    drawLedIfVis({364.2f, 165.4f}, false, proc_.getEffectiveParamValue(nl3::P_FILT_BYPASS) ? 1.0f : 0.0f);
 
-    draw2x3ArrowWindow(g, {418.0f, 155.2f}, multiMode ? proc_.getEffectiveParamValue(nl3::P_FILT2_TYPE) : -1, filtMuted);
-    drawCircularLed(g, {409.2f, 173.4f}, false, proc_.getEffectiveParamValue(nl3::P_FILT2_ENV) ? 1.0f : 0.0f);
+    drawWinIfVis({418.0f, 155.2f}, multiMode ? proc_.getEffectiveParamValue(nl3::P_FILT2_TYPE) : -1, filtMuted);
+    drawLedIfVis({409.2f, 173.4f}, false, proc_.getEffectiveParamValue(nl3::P_FILT2_ENV) ? 1.0f : 0.0f);
 
     // 5. All Bottom FRONT Buttons (y >= 65 mm)
     for (size_t i = 0; i < buttons_.size(); ++i) {
         const auto &b = buttons_[i];
         if (b.centerMm.y < 65.0f)
             continue;
+        if (!clipMm.intersects(buttonBoundsMm(b.centerMm, b.style).expanded(2.0f)))
+            continue;
+        const bool down = (static_cast<int>(i) == pressedBtn_);
+        const bool hov = (static_cast<int>(i) == hoveredBtn_);
         const bool activeHi = (b.actionId == ACT_SHIFT && shiftLatched_)
                            || (b.actionId == ACT_MONITOR && monitorMode_)
                            || (b.actionId == ACT_MORPH_VEL && morphAssignGrp_ == nl3::MORPH_VELOCITY)
                            || (b.actionId == ACT_MORPH_KBD && morphAssignGrp_ == nl3::MORPH_KEYBOARD)
                            || (b.actionId == ACT_MORPH_AT  && morphAssignGrp_ == nl3::MORPH_ATOUCH)
                            || (b.actionId == ACT_MORPH_WHL && morphAssignGrp_ == nl3::MORPH_WHEEL);
-        drawSculptedButton(g, b.centerMm, b.style, static_cast<int>(i) == pressedBtn_,
-                           static_cast<int>(i) == hoveredBtn_, activeHi, b.capLabel);
+        if (!down && !hov && !activeHi)
+            continue;
+        drawSculptedButton(g, b.centerMm, b.style, down, hov, activeHi, b.capLabel);
     }
 }
 
-void OpenAmNl3Editor::paintDynamicPerformanceDeck(juce::Graphics &g)
+void OpenAmNl3Editor::paintDynamicPerformanceDeck(juce::Graphics &g, juce::Rectangle<float> clipPanelPx)
 {
     const auto tel = proc_.getTelemetry();
     const float pitchVal = frozenSnapshot_ ? demoPitch_ : tel.pitchStick;
@@ -892,12 +1005,19 @@ void OpenAmNl3Editor::paintDynamicPerformanceDeck(juce::Graphics &g)
     const uint64_t heldLo = frozenSnapshot_ ? demoNotesLo_ : tel.heldNotesLo;
     const uint64_t heldHi = frozenSnapshot_ ? demoNotesHi_ : tel.heldNotesHi;
 
-    nl3ui::drawWoodenPitchStick(g, pitchStickSlotPx(), pitchVal,
-                                hoveredPitch_ || dragKind_ == DragKind::PitchStick);
-    nl3ui::drawStoneModWheel(g, modWheelSlotPx(), modVal,
-                             hoveredMod_ || dragKind_ == DragKind::ModWheel);
-    nl3ui::drawPlayableKeybed(g, {nl3ui::KEYBED_X, nl3ui::KEYBED_Y, nl3ui::KEYBED_W, nl3ui::KEYBED_H},
-                              heldLo, heldHi);
+    const auto pitchSlot = pitchStickSlotPx();
+    if (clipPanelPx.intersects(pitchSlot.expanded(12.0f))) {
+        nl3ui::drawWoodenPitchStick(g, pitchSlot, pitchVal,
+                                    hoveredPitch_ || dragKind_ == DragKind::PitchStick);
+    }
+    const auto modSlot = modWheelSlotPx();
+    if (clipPanelPx.intersects(modSlot.expanded(12.0f))) {
+        nl3ui::drawStoneModWheel(g, modSlot, modVal,
+                                 hoveredMod_ || dragKind_ == DragKind::ModWheel);
+    }
+    const juce::Rectangle<float> kbRect{nl3ui::KEYBED_X, nl3ui::KEYBED_Y, nl3ui::KEYBED_W, nl3ui::KEYBED_H};
+    if (clipPanelPx.intersects(kbRect.expanded(6.0f)))
+        nl3ui::drawPlayableKeybed(g, kbRect, heldLo, heldHi);
 }
 
 juce::Rectangle<float> OpenAmNl3Editor::pitchStickSlotPx() noexcept
@@ -1017,34 +1137,211 @@ void OpenAmNl3Editor::timerCallback()
     if (frozenSnapshot_)
         return;
 
-    // Advance subtle visual pulse indicators for LFO 1 & LFO 2 LEDs
-    const double hz1 = std::min(12.0, nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO1_RATE)));
-    const double hz2 = std::min(12.0, nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO2_RATE)));
-    liveLfoPhase1_ = std::fmod(liveLfoPhase1_ + static_cast<float>(hz1 * 6.2831853 / 30.0), 6.2831853f);
-    liveLfoPhase2_ = std::fmod(liveLfoPhase2_ + static_cast<float>(hz2 * 6.2831853 / 30.0), 6.2831853f);
+    const auto tel = proc_.getTelemetry();
+    const uint64_t paramHash = proc_.computeUiParamHash();
+    const bool paramsChanged = (paramHash != lastUiParamHash_);
+    if (paramsChanged) {
+        lastUiParamHash_ = paramHash;
+        lastPatchDirty_ = proc_.isPatchDirty();
+    }
 
-    if (lcdTempTicks_ > 0)
+    bool lcdExpired = false;
+    if (lcdTempTicks_ > 0) {
         --lcdTempTicks_;
+        lcdExpired = (lcdTempTicks_ == 0);
+    }
 
     const int desiredPage = std::clamp(proc_.uiPage.load(std::memory_order_relaxed), 0, 1);
-    if (desiredPage != uiPage_) {
+    const bool pageChanged = (desiredPage != uiPage_);
+    if (pageChanged) {
         uiPage_ = desiredPage;
         editViews_.setVisible(uiPage_ == 1);
     }
     const int desiredTab = std::clamp(proc_.editSubTab.load(std::memory_order_relaxed), 0, 2);
-    if (desiredTab != editViews_.activeTab())
+    const bool tabChanged = (desiredTab != editViews_.activeTab());
+    if (tabChanged)
         editViews_.setActiveTab(desiredTab);
 
     if (suiteToolbar_ != nullptr) {
-        const auto tel = proc_.getTelemetry();
-        suiteToolbar_->setPatchDisplay(proc_.getCurrentProgramDisplayName(), proc_.isPatchDirty());
-        suiteToolbar_->setUndoState(proc_.canUndo(), proc_.canRedo());
-        suiteToolbar_->setAbState(proc_.abActiveSlot());
+        if (paramsChanged)
+            suiteToolbar_->setPatchDisplay(proc_.getCurrentProgramDisplayName(), lastPatchDirty_);
+        const bool canUndoNow = proc_.canUndo();
+        const bool canRedoNow = proc_.canRedo();
+        if (paramsChanged || canUndoNow != lastCanUndo_ || canRedoNow != lastCanRedo_) {
+            lastCanUndo_ = canUndoNow;
+            lastCanRedo_ = canRedoNow;
+            suiteToolbar_->setUndoState(canUndoNow, canRedoNow);
+        }
+        const int abSlotNow = proc_.abActiveSlot();
+        if (paramsChanged || abSlotNow != lastAbSlot_) {
+            lastAbSlot_ = abSlotNow;
+            suiteToolbar_->setAbState(abSlotNow);
+        }
         suiteToolbar_->updateTelemetry(tel.peakL, tel.peakR, tel.limiterGrDb, tel.clipped, tel.activeVoices, tel.cpuLoadPct);
     }
 
-    repaint();
-    if (uiPage_ == 1)
+    const bool morphChanged = std::abs(tel.morphWheel - lastMorphWheel_) > 0.002f
+                           || std::abs(tel.morphAtouch - lastMorphAtouch_) > 0.002f
+                           || (monitorMode_ && (std::abs(tel.morphVelocity - lastMorphVel_) > 0.002f
+                                                || std::abs(tel.morphKeyboard - lastMorphKbd_) > 0.002f));
+    const bool learnChanged = (tel.chordLearning != lastChordLearn_) || (tel.stackLearning != lastStackLearn_);
+    const bool midiLedNow = (tel.activeLogicalNotes > 0);
+    const bool midiLedChanged = (midiLedNow != lastMidiLed_);
+    const bool keybedChanged = (tel.heldNotesLo != lastHeldLo_) || (tel.heldNotesHi != lastHeldHi_);
+    const bool pitchChanged = std::abs(tel.pitchStick - lastPitchStick_) > 0.002f;
+    const bool modChanged = std::abs(tel.modWheel - lastModWheel_) > 0.002f;
+    const bool arpStepChanged = (tel.arpMaskStep != lastArpStep_) && (proc_.getEffectiveParamValue(nl3::P_ARP_RUN) != 0);
+    const bool countsChanged = (tel.activeLogicalNotes != lastActiveNotes_) || (tel.activeVoices != lastActiveVoices_);
+
+    lastMorphWheel_ = tel.morphWheel;
+    lastMorphAtouch_ = tel.morphAtouch;
+    lastMorphVel_ = tel.morphVelocity;
+    lastMorphKbd_ = tel.morphKeyboard;
+    lastChordLearn_ = tel.chordLearning;
+    lastStackLearn_ = tel.stackLearning;
+    lastMidiLed_ = midiLedNow;
+    lastHeldLo_ = tel.heldNotesLo;
+    lastHeldHi_ = tel.heldNotesHi;
+    lastPitchStick_ = tel.pitchStick;
+    lastModWheel_ = tel.modWheel;
+    lastArpStep_ = tel.arpMaskStep;
+    lastActiveNotes_ = tel.activeLogicalNotes;
+    lastActiveVoices_ = tel.activeVoices;
+
+    const uint32_t ccRevNow = proc_.midiCc.revision();
+    const uint8_t muteNow = proc_.getSectionMuteMask();
+    const bool compNow = proc_.isComparing();
+    const bool panelMetaChanged = (ccRevNow != lastMidiCcRev_) || (muteNow != lastMuteMask_) || (compNow != lastComparing_);
+    lastMidiCcRev_ = ccRevNow;
+    lastMuteMask_ = muteNow;
+    lastComparing_ = compNow;
+
+    if (pageChanged || paramsChanged || panelMetaChanged) {
+        if (uiPage_ == 1 || pageChanged || panelMetaChanged || !hasParamVals_) {
+            for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id)
+                lastParamVals_[static_cast<size_t>(id)] = proc_.getEffectiveParamValue(id);
+            hasParamVals_ = true;
+            repaint();
+            if (uiPage_ == 1)
+                editViews_.refreshFromProcessor();
+            return;
+        }
+
+        std::array<int, 8> changedIds{};
+        int changedCount = 0;
+        for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
+            const int cur = proc_.getEffectiveParamValue(id);
+            if (cur == lastParamVals_[static_cast<size_t>(id)])
+                continue;
+            lastParamVals_[static_cast<size_t>(id)] = cur;
+            if (changedCount < static_cast<int>(changedIds.size()))
+                changedIds[static_cast<size_t>(changedCount)] = id;
+            ++changedCount;
+        }
+
+        bool handledPartially = false;
+        if (changedCount > 0 && changedCount <= 6) {
+            bool allSimpleFrontKnobs = true;
+            for (int ci = 0; ci < changedCount; ++ci) {
+                const int pid = changedIds[static_cast<size_t>(ci)];
+                bool matched = false;
+                for (int ei = 0; ei < static_cast<int>(encoders_.size()); ++ei) {
+                    if (resolveEncoderParam(ei) == pid) {
+                        const auto &enc = encoders_[static_cast<size_t>(ei)];
+                        const float r = 14.5f * enc.radiusScale;
+                        repaintPanelMm({enc.centerMm.x - r, enc.centerMm.y - r, r * 2.0f, r * 2.0f});
+                        if (pid == nl3::P_OSC2_COARSE || pid == nl3::P_OSC2_FINE)
+                            repaintPanelMm({205.0f, 66.0f, 30.0f, 18.0f});
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    for (int ki = 0; ki < static_cast<int>(topKnobs_.size()); ++ki) {
+                        if (resolveTopKnobParam(ki) == pid) {
+                            const auto &k = topKnobs_[static_cast<size_t>(ki)];
+                            repaintPanelMm({k.centerMm.x - 12.0f, k.centerMm.y - 12.0f, 24.0f, 24.0f});
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) {
+                    allSimpleFrontKnobs = false;
+                    break;
+                }
+            }
+            if (allSimpleFrontKnobs) {
+                repaintPanelMm(LCD_BEZEL_MM.expanded(12.0f));
+                handledPartially = true;
+            }
+        }
+
+        if (!handledPartially) {
+            repaint();
+            return;
+        }
+    }
+
+    if (lcdExpired)
+        repaintPanelMm(LCD_BEZEL_MM.expanded(12.0f));
+    if (midiLedChanged)
+        repaintPanelMm({37.0f, 21.5f, 10.0f, 10.0f});
+    if (learnChanged)
+        repaintPanelMm({99.0f, 19.5f, 10.0f, 10.0f});
+
+    if (keyboardVisible_) {
+        if (keybedChanged)
+            repaintPanelPx({nl3ui::KEYBED_X - 4.0f, nl3ui::KEYBED_Y - 4.0f, nl3ui::KEYBED_W + 8.0f, nl3ui::KEYBED_H + 8.0f});
+        if (pitchChanged)
+            repaintPanelPx(pitchStickSlotPx().expanded(12.0f));
+        if (modChanged)
+            repaintPanelPx(modWheelSlotPx().expanded(12.0f));
+    }
+
+    if (uiPage_ == 0) {
+        if (morphChanged) {
+            // Live Wheel/AT morph can move LED rings in the front sound engine area
+            repaintPanelMm({32.0f, 67.0f, 405.0f, 114.0f});
+        } else {
+            // Advance LFO 1 / LFO 2 pulse LEDs only while active (zero idle repaints when LFO depth == 0 or muted)
+            const uint8_t mutes = proc_.getSectionMuteMask();
+            const bool menvToLfo1 = (proc_.getEffectiveParamValue(nl3::P_MENV_DEST) == 11
+                                     && proc_.getEffectiveParamValue(nl3::P_MENV_AMT) > 0
+                                     && (mutes & nl3::MUTE_MENV) == 0);
+            const bool l1Active = ((mutes & nl3::MUTE_LFO1) == 0)
+                               && (proc_.getEffectiveParamValue(nl3::P_LFO1_AMT) > 0 || menvToLfo1);
+            const bool l2Active = ((mutes & nl3::MUTE_LFO2) == 0)
+                               && (proc_.getEffectiveParamValue(nl3::P_LFO2_AMT) > 0);
+            int l1Step = 0;
+            int l2Step = 0;
+            if (l1Active) {
+                const double hz1 = std::min(12.0, nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO1_RATE)));
+                liveLfoPhase1_ = std::fmod(liveLfoPhase1_ + static_cast<float>(hz1 * 6.2831853 / 30.0), 6.2831853f);
+                l1Step = static_cast<int>(std::lround((0.5f + 0.5f * std::sin(liveLfoPhase1_)) * 20.0f));
+            }
+            if (l2Active) {
+                const double hz2 = std::min(12.0, nl3::tables::lfoRateHz(proc_.getEffectiveParamValue(nl3::P_LFO2_RATE)));
+                liveLfoPhase2_ = std::fmod(liveLfoPhase2_ + static_cast<float>(hz2 * 6.2831853 / 30.0), 6.2831853f);
+                l2Step = static_cast<int>(std::lround((0.5f + 0.5f * std::sin(liveLfoPhase2_)) * 20.0f));
+            }
+            if (l1Step != lastLfo1Step_) {
+                lastLfo1Step_ = l1Step;
+                repaintPanelMm({58.5f, 69.8f, 9.5f, 9.5f});
+            }
+            if (l2Step != lastLfo2Step_) {
+                lastLfo2Step_ = l2Step;
+                repaintPanelMm({58.5f, 106.0f, 9.5f, 9.5f});
+            }
+            if (midiLedNow != lastModEnvLed_) {
+                lastModEnvLed_ = midiLedNow;
+                repaintPanelMm({61.5f, 142.0f, 9.5f, 9.5f});
+            }
+        }
+        return;
+    }
+
+    if (tabChanged || countsChanged || learnChanged || (editViews_.activeTab() == 2 && arpStepChanged))
         editViews_.refreshFromProcessor();
 }
 
@@ -1279,8 +1576,9 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
 
     if (he >= 0) {
         const auto &enc = encoders_[static_cast<size_t>(he)];
-        // Shift+click on encoder toggles its documented dark-blue Shift function!
-        if (shiftHeld && enc.shiftBoolParam >= 0) {
+        // Panel-latched SHIFT immediately toggles dark-blue Shift function; keyboard Shift defers toggle to click
+        // release so Shift+drag works seamlessly as hardware-accurate fine-tuning on every encoder!
+        if (shiftLatched_ && enc.shiftBoolParam >= 0) {
             const int next = proc_.getEffectiveParamValue(enc.shiftBoolParam) != 0 ? 0 : 1;
             proc_.setParamFromUi(enc.shiftBoolParam, next);
             const auto snap = proc_.getCurrentProgramSnapshot();
@@ -1302,7 +1600,11 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
         dragKind_ = DragKind::Encoder;
         dragIdx_ = he;
         dragParamId_ = pid;
-        dragStartY_ = e.position.y;
+        dragStartY_ = pxPt.y;
+        dragLastY_ = pxPt.y;
+        dragFracAccum_ = 0.0f;
+        dragMovedPx_ = 0.0f;
+        dragPendingShiftToggle_ = e.mods.isShiftDown() && enc.shiftBoolParam >= 0;
         dragStartVal_ = proc_.getEffectiveParamValue(pid);
         if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(pid))) {
             param->beginChangeGesture();
@@ -1313,7 +1615,7 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
 
     if (hk >= 0) {
         const auto &k = topKnobs_[static_cast<size_t>(hk)];
-        if (shiftHeld && k.shiftToggleParam >= 0) {
+        if (shiftLatched_ && k.shiftToggleParam >= 0) {
             const int next = proc_.getEffectiveParamValue(k.shiftToggleParam) != 0 ? 0 : 1;
             proc_.setParamFromUi(k.shiftToggleParam, next);
             showTransientLcd(nl3::paramDisplayName(k.shiftToggleParam), next ? "On" : "Off");
@@ -1325,7 +1627,11 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
         dragKind_ = DragKind::TopKnob;
         dragIdx_ = hk;
         dragParamId_ = pid;
-        dragStartY_ = e.position.y;
+        dragStartY_ = pxPt.y;
+        dragLastY_ = pxPt.y;
+        dragFracAccum_ = 0.0f;
+        dragMovedPx_ = 0.0f;
+        dragPendingShiftToggle_ = e.mods.isShiftDown() && k.shiftToggleParam >= 0;
         dragStartVal_ = proc_.getEffectiveParamValue(pid);
         if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(pid))) {
             param->beginChangeGesture();
@@ -1426,16 +1732,38 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
 
     if (dragParamId_ < 0)
         return;
+    const auto pxPt = panelPxFromEvent(e);
+    const float incDy = dragLastY_ - pxPt.y;
+    dragLastY_ = pxPt.y;
+    dragMovedPx_ += std::abs(incDy);
+    if (dragMovedPx_ >= 3.0f)
+        dragPendingShiftToggle_ = false;
+
     const auto info = nl3::getParamInfo(dragParamId_);
     const float span = static_cast<float>(std::max(1, info.maxVal - info.minVal));
-    const float sens = e.mods.isCommandDown() ? 0.25f : 1.0f;
-    const float dy = (dragStartY_ - e.position.y) * sens;
-    const int delta = static_cast<int>(std::lround((dy / 160.0f) * span));
-    const int next = std::clamp(dragStartVal_ + delta, info.minVal, info.maxVal);
+    const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
+    // Zoom-normalized incremental drag: 110 logical px full sweep normal (360 px fine),
+    // with gentle hardware-style velocity acceleration on rapid encoder sweeps.
+    const float pxPerFull = fine ? 360.0f : 110.0f;
+    const float accel = (!fine && dragKind_ == DragKind::Encoder && std::abs(incDy) > 10.0f)
+        ? std::min(1.85f, 1.0f + (std::abs(incDy) - 10.0f) * 0.045f)
+        : 1.0f;
+    dragFracAccum_ += (incDy / pxPerFull) * span * accel;
+    const int stepDelta = static_cast<int>(std::trunc(dragFracAccum_));
+    if (stepDelta != 0)
+        dragFracAccum_ -= static_cast<float>(stepDelta);
 
-    if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_))) {
-        proc_.midiCc.clearOverride(proc_.paramIdAt(dragParamId_));
-        param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(next)));
+    const int cur = proc_.getEffectiveParamValue(dragParamId_);
+    const int next = std::clamp(cur + stepDelta, info.minVal, info.maxVal);
+
+    if (dragKind_ == DragKind::Encoder && dragIdx_ >= 0 && dragIdx_ < static_cast<int>(encCapAngles_.size()))
+        encCapAngles_[static_cast<size_t>(dragIdx_)] += incDy * (fine ? 0.015f : 0.042f);
+
+    if (stepDelta != 0 && next != cur) {
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_))) {
+            proc_.midiCc.clearOverride(proc_.paramIdAt(dragParamId_));
+            param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(next)));
+        }
     }
     // Keep top Detune knob updating both unison detunes when both NL3 & Unison Stack are active
     if (dragKind_ == DragKind::TopKnob && dragIdx_ == 3
@@ -1445,7 +1773,7 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
     }
     // Turning the Stack knob above 1 automatically enables Unison Stack; dialing to 1 disables it
     if (dragKind_ == DragKind::TopKnob && dragParamId_ == nl3::P_NL2_STACK
-        && (next != dragStartVal_ || std::abs(e.position.y - dragStartY_) >= 3.0f)) {
+        && (next != dragStartVal_ || dragMovedPx_ >= 3.0f)) {
         syncStackAutoEnable(next);
     }
 
@@ -1473,6 +1801,22 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
     }
 
     showTransientLcd(l1, l2);
+    updateHoverInfoForParam(dragParamId_);
+    if (dragKind_ == DragKind::Encoder && dragIdx_ >= 0 && dragIdx_ < static_cast<int>(encoders_.size())) {
+        const auto &enc = encoders_[static_cast<size_t>(dragIdx_)];
+        const float r = 14.5f * enc.radiusScale;
+        repaintPanelMm({enc.centerMm.x - r, enc.centerMm.y - r, r * 2.0f, r * 2.0f});
+        repaintPanelMm({144.0f, 6.0f, 84.0f, 34.0f}); // LCD
+        if (dragParamId_ == nl3::P_OSC2_COARSE || dragParamId_ == nl3::P_OSC2_FINE)
+            repaintPanelMm({205.0f, 66.0f, 30.0f, 18.0f}); // Pitch 7-seg
+        return;
+    }
+    if (dragKind_ == DragKind::TopKnob && dragIdx_ >= 0 && dragIdx_ < static_cast<int>(topKnobs_.size())) {
+        const auto &k = topKnobs_[static_cast<size_t>(dragIdx_)];
+        repaintPanelMm({k.centerMm.x - 12.0f, k.centerMm.y - 12.0f, 24.0f, 24.0f});
+        repaintPanelMm({144.0f, 6.0f, 84.0f, 34.0f}); // LCD
+        return;
+    }
     repaint();
 }
 
@@ -1493,10 +1837,24 @@ void OpenAmNl3Editor::mouseUp(const juce::MouseEvent &)
             param->endChangeGesture();
         proc_.recordUndoSnapshot(proc_.paramIdAt(dragParamId_));
     }
+    if (dragPendingShiftToggle_ && dragMovedPx_ < 3.0f) {
+        int shiftPid = -1;
+        if (dragKind_ == DragKind::Encoder && dragIdx_ >= 0 && dragIdx_ < static_cast<int>(encoders_.size()))
+            shiftPid = encoders_[static_cast<size_t>(dragIdx_)].shiftBoolParam;
+        else if (dragKind_ == DragKind::TopKnob && dragIdx_ >= 0 && dragIdx_ < static_cast<int>(topKnobs_.size()))
+            shiftPid = topKnobs_[static_cast<size_t>(dragIdx_)].shiftToggleParam;
+        if (shiftPid >= 0) {
+            const int next = proc_.getEffectiveParamValue(shiftPid) != 0 ? 0 : 1;
+            proc_.setParamFromUi(shiftPid, next);
+            const auto snap = proc_.getCurrentProgramSnapshot();
+            showTransientLcd(nl3::paramDisplayName(shiftPid), nl3::formatParamValue(shiftPid, next, &snap));
+        }
+    }
     gestureOpen_ = false;
     dragKind_ = DragKind::None;
     dragIdx_ = -1;
     dragParamId_ = -1;
+    dragPendingShiftToggle_ = false;
     pressedBtn_ = -1;
     repaint();
 }
@@ -1507,14 +1865,27 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
         return;
     const auto pxPt = panelPxFromEvent(e);
     if (modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt)) {
+        dragKind_ = DragKind::None;
         proc_.uiSetModWheel(0.0f);
         showModWheelLcd(0.0f);
         repaint();
         return;
     }
     const auto mm = juce::Point<float>{pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
+    auto finishActiveDrag = [&]() {
+        if (gestureOpen_ && dragParamId_ >= 0) {
+            if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_)))
+                param->endChangeGesture();
+        }
+        gestureOpen_ = false;
+        dragKind_ = DragKind::None;
+        dragIdx_ = -1;
+        dragParamId_ = -1;
+        dragPendingShiftToggle_ = false;
+    };
     const int he = hitEncoder(mm);
     if (he >= 0) {
+        finishActiveDrag();
         const int pid = resolveEncoderParam(he);
         const int def = nl3::getParamInfo(pid).defVal;
         proc_.setParamFromUi(pid, def);
@@ -1525,6 +1896,7 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
     }
     const int hk = hitTopKnob(mm);
     if (hk >= 0) {
+        finishActiveDrag();
         const int pid = resolveTopKnobParam(hk);
         const int def = nl3::getParamInfo(pid).defVal;
         proc_.setParamFromUi(pid, def);
@@ -1538,7 +1910,7 @@ void OpenAmNl3Editor::mouseDoubleClick(const juce::MouseEvent &e)
 
 void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::MouseWheelDetails &wheel)
 {
-    if (!scrollWheelEnabled_)
+    if (!scrollWheelEnabled_ || dragKind_ != DragKind::None)
         return;
     const auto pxPt = panelPxFromEvent(e);
     if (modWheelSlotPx().expanded(10.0f, 6.0f).contains(pxPt)) {
@@ -1562,14 +1934,19 @@ void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mous
 
     int pid = -1;
     const int he = hitEncoder(mm);
-    if (he >= 0) pid = resolveEncoderParam(he);
+    if (he >= 0) {
+        pid = resolveEncoderParam(he);
+        if (he < static_cast<int>(encCapAngles_.size()))
+            encCapAngles_[static_cast<size_t>(he)] += static_cast<float>(dir) * 0.22f;
+    }
     const int hk = hitTopKnob(mm);
     if (hk >= 0) pid = resolveTopKnobParam(hk);
     if (pid < 0)
         return;
 
     const auto info = nl3::getParamInfo(pid);
-    const int step = (info.maxVal - info.minVal > 30 && !e.mods.isCommandDown()) ? 2 : 1;
+    const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
+    const int step = (info.maxVal - info.minVal > 30 && !fine) ? 2 : 1;
     const int next = std::clamp(proc_.getEffectiveParamValue(pid) + dir * step, info.minVal, info.maxVal);
     proc_.setParamFromUi(pid, next);
     if (hk == 3 && pid == nl3::P_NL2_UNISON_DETUNE && proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) != 0)
@@ -2339,36 +2716,42 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
         cb.onImportFiles = [this]() {
             suiteFileChooser_ = std::make_unique<juce::FileChooser>("Import Patch / Bank (.syx, .mid, .fxp, .zip)",
                 proc_.programFolder(), "*.syx;*.mid;*.fxp;*.zip;*.oamnl3");
+            juce::Component::SafePointer<OpenAmNl3Editor> safe(this);
             suiteFileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
+                [safe](const juce::FileChooser &fc) {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     juce::String sum;
-                    if (f.existsAsFile() && proc_.importAnyPatchFile(f, sum)) {
-                        showTransientLcd("Imported", f.getFileNameWithoutExtension());
-                        if (patchBrowser_ != nullptr)
-                            patchBrowser_->reload();
+                    if (f.existsAsFile() && safe->proc_.importAnyPatchFile(f, sum)) {
+                        safe->showTransientLcd("Imported", f.getFileNameWithoutExtension());
+                        if (safe->patchBrowser_ != nullptr)
+                            safe->patchBrowser_->reload();
                     }
                 });
         };
         cb.onExportSyx = [this]() {
             suiteFileChooser_ = std::make_unique<juce::FileChooser>("Export Program SysEx (.syx)",
                 proc_.sysexExportFolder().getChildFile(proc_.getCurrentProgramDisplayName() + ".syx"), "*.syx");
+            juce::Component::SafePointer<OpenAmNl3Editor> safe(this);
             suiteFileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
+                [safe](const juce::FileChooser &fc) {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     juce::String warn;
                     if (f != juce::File())
-                        proc_.exportCurrentProgramSyx(f, warn);
+                        safe->proc_.exportCurrentProgramSyx(f, warn);
                 });
         };
         cb.onExportZip = [this]() {
             suiteFileChooser_ = std::make_unique<juce::FileChooser>("Export Portable Pack (.zip)",
                 proc_.programFolder().getChildFile(proc_.getCurrentProgramDisplayName() + ".zip"), "*.zip");
+            juce::Component::SafePointer<OpenAmNl3Editor> safe(this);
             suiteFileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
+                [safe](const juce::FileChooser &fc) {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
                     if (f != juce::File())
-                        proc_.exportCurrentBankZip(f);
+                        safe->proc_.exportCurrentBankZip(f);
                 });
         };
 

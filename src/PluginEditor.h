@@ -94,9 +94,11 @@ private:
     void buildControlDefs();
     void ensureStaticCache(float physScale);
     void paintStaticFrontLayer(juce::Graphics &g);
-    void paintDynamicTopBar(juce::Graphics &g);
-    void paintDynamicFrontBody(juce::Graphics &g);
-    void paintDynamicPerformanceDeck(juce::Graphics &g);
+    void paintDynamicTopBar(juce::Graphics &g, juce::Rectangle<float> clipMm);
+    void paintDynamicFrontBody(juce::Graphics &g, juce::Rectangle<float> clipMm);
+    void paintDynamicPerformanceDeck(juce::Graphics &g, juce::Rectangle<float> clipPanelPx);
+    void repaintPanelMm(juce::Rectangle<float> mmRect);
+    void repaintPanelPx(juce::Rectangle<float> pxRect);
 
     juce::Point<float> panelPxFromEvent(const juce::MouseEvent &e) const noexcept;
     juce::Point<float> panelPosFromEvent(const juce::MouseEvent &e) const noexcept;
@@ -180,10 +182,15 @@ private:
     int dragIdx_ = -1;
     int dragParamId_ = -1;
     float dragStartY_ = 0.0f;
+    float dragLastY_ = 0.0f;
+    float dragFracAccum_ = 0.0f;
+    float dragMovedPx_ = 0.0f;
     int dragStartVal_ = 0;
+    bool dragPendingShiftToggle_ = false;
     float modDragStartY_ = 0.0f;
     float modDragStartVal_ = 0.0f;
     float dialAngleRad_ = 0.45f;
+    std::array<float, 26> encCapAngles_{};
     bool gestureOpen_ = false;
 
     // LCD transient parameter readout
@@ -204,6 +211,35 @@ private:
     float liveLfoPhase2_ = 0.0f;
     bool auditionActive_ = false;
     uint64_t auditionGen_ = 0;
+
+    // Dirty-tracking state for timerCallback() so idle UI and single-knob automation do zero full-panel repaints
+    uint64_t lastUiParamHash_ = 0;
+    uint32_t lastMidiCcRev_ = 0;
+    uint8_t lastMuteMask_ = 0;
+    bool lastComparing_ = false;
+    int lastAbSlot_ = -1;
+    bool lastCanUndo_ = false;
+    bool lastCanRedo_ = false;
+    std::array<int, nl3::N_TOTAL_PARAMS> lastParamVals_{};
+    bool hasParamVals_ = false;
+    bool lastPatchDirty_ = false;
+    int lastActiveNotes_ = -1;
+    int lastActiveVoices_ = -1;
+    uint64_t lastHeldLo_ = 0;
+    uint64_t lastHeldHi_ = 0;
+    float lastPitchStick_ = 0.0f;
+    float lastModWheel_ = 0.0f;
+    float lastMorphWheel_ = -1.0f;
+    float lastMorphAtouch_ = -1.0f;
+    float lastMorphVel_ = -1.0f;
+    float lastMorphKbd_ = -1.0f;
+    int lastArpStep_ = -1;
+    bool lastChordLearn_ = false;
+    bool lastStackLearn_ = false;
+    int lastLfo1Step_ = -1;
+    int lastLfo2Step_ = -1;
+    bool lastMidiLed_ = false;
+    bool lastModEnvLed_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmNl3Editor)
 };
