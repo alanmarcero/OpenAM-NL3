@@ -2,6 +2,14 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## [0.3.2] - 2026-12-23
+
+### Added
+- Default Unison Model to `Analog (60% detune)` with front-panel `ANALOG` button/LED and Unison Body/Vintage presets; remove manufacturer brand names across UI and docs.
+
+### Fixed
+- Taper ADSR and Mod Env releases asymptotically through `-96 dB` to zero.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
