@@ -1466,6 +1466,76 @@ int main(int argc, char **argv)
             CHECK(findNotchDb(1.0, 302.0) <= -30.0 && findNotchDb(1.0, 1000.0) <= -30.0 && findNotchDb(1.0, 3312.0) <= -30.0,
                   "Multi Notch r=1.0 notches must stay <= -30 dB at aligned frequencies");
         }
+
+        // NL3-005: smooth release tail across 10 ms windows (dry + NL3 ensemble + non-repeating ModEnv).
+        {
+            constexpr double sr = 48000.0;
+            constexpr int kWin = 480;
+            auto checkRelease = [](bool nl3EnsembleOn) {
+                Nl3Engine eng;
+                eng.prepare(sr);
+                Program p = Program::soundInit();
+                p.core[P_OSC1_WAVE] = 1;
+                p.core[P_OSCMIX] = 0;
+                p.core[P_FILT_FREQ1] = 127;
+                p.core[P_FILT_RES] = 0;
+                p.core[P_AENV_ATK] = 0;
+                p.core[P_AENV_DEC] = 0;
+                p.core[P_AENV_SUS] = 127;
+                p.core[P_AENV_REL] = 48;
+                p.core[P_MENV_MODE] = 1;
+                p.core[P_MENV_REPEAT] = 0;
+                p.core[P_MENV_ATK] = 0;
+                p.core[P_MENV_DEC_REL] = 48;
+                p.core[P_MENV_AMT] = 40;
+                p.core[P_MENV_DEST] = 3;
+                p.core[P_NL3_UNISON] = nl3EnsembleOn ? 1 : 0;
+                eng.loadProgram(p, false);
+                eng.noteOn(60, 110);
+                std::vector<float> wL(kWin), wR(kWin);
+                int warm = 0;
+                while (warm < 25) {
+                    eng.process(wL.data(), wR.data(), kWin);
+                    warm++;
+                }
+                auto nextWinRms = [&]() {
+                    eng.process(wL.data(), wR.data(), kWin);
+                    double acc = 0.0;
+                    int idx = 0;
+                    while (idx < kWin) {
+                        const double lVal = static_cast<double>(wL[static_cast<size_t>(idx)]);
+                        const double rVal = static_cast<double>(wR[static_cast<size_t>(idx)]);
+                        acc += 0.5 * (lVal * lVal + rVal * rVal);
+                        idx++;
+                    }
+                    return static_cast<float>(std::sqrt(acc / static_cast<double>(kWin)));
+                };
+                float prevRms = nextWinRms();
+                CHECK(prevRms > 0.03f, "NL3-005 sustained RMS too low");
+                eng.noteOff(60);
+                bool cliff = false;
+                bool steepStep = false;
+                bool sawDeepTail = false;
+                int w = 0;
+                while (w < 160) {
+                    const float curRms = nextWinRms();
+                    if (prevRms > 0.012589f && curRms < 3.1623e-5f)
+                        cliff = true;
+                    if (prevRms > 1e-3f && curRms < prevRms * 0.316f)
+                        steepStep = true;
+                    if (curRms > 0.0f && curRms < 5e-4f)
+                        sawDeepTail = true;
+                    prevRms = curRms;
+                    w++;
+                }
+                CHECK(!cliff && !steepStep, "NL3-005 abrupt release cliff or step");
+                CHECK(sawDeepTail, "NL3-005 missed smooth deep tail (0 < rms < 5e-4)");
+                CHECK(eng.getTelemetry().activeVoices == 0 && prevRms == 0.0f,
+                      "NL3-005 did not reach exact idle silence");
+            };
+            checkRelease(false);
+            checkRelease(true);
+        }
     }
     benchmarkCpuRtf();
 

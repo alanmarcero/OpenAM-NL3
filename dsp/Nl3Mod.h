@@ -111,7 +111,9 @@ public:
         if (c.relInf)
             return level_;
         level_ *= c.relCoeff;
-        if (level_ < 1e-5) {
+        if (level_ < 1.5e-5)
+            level_ = std::max(0.0, level_ - 1.5e-5 * (1.0 - c.relCoeff));
+        if (level_ <= 0.0) {
             level_ = 0.0;
             stage_ = IDLE;
         }
@@ -176,8 +178,15 @@ public:
         }
         level_ *= c.drCoeff;
         if (level_ < 1e-4) {
+            const bool canRepeat = !c.isArMode && c.repeat && gateHeld;
+            if (!canRepeat) {
+                if (level_ < 1.5e-5)
+                    level_ = std::max(0.0, level_ - 1.5e-5 * (1.0 - c.drCoeff));
+                if (level_ > 0.0)
+                    return level_;
+            }
             level_ = 0.0;
-            if (!c.isArMode && c.repeat && gateHeld) {
+            if (canRepeat) {
                 stage_ = ATTACK;
                 atkStart_ = 0.0;
                 atkPhase_ = 0.0;
