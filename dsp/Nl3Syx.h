@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Bit-exact Nord Lead 3 v1.18/v1.20 261-byte Program SysEx (.syx) and SMF (.mid) codec.
+// Bit-exact Lead 3 v1.18/v1.20 261-byte Program SysEx (.syx) and SMF (.mid) codec.
 #pragma once
 #include "Nl3Program.h"
 #include <cstddef>

@@ -13,7 +13,7 @@ All notable changes to **OpenAM-NL3** are documented in this file.
 ## [0.2.0] - 2026-12-15
 
 ### Added
-- **Playable 49-key Fatar keybed (`C2-C6`) & authentic Clavia performance cheek:** Extended the front panel (`1840 x 990`, default `0.75x` = `1380 x 743`) with a velocity-sensitive 49-key playable keyboard, QWERTY 2-octave input (`Z-M`, `Q-U`, `Esc` panic), and Clavia's staggered dark-slate/Signal-Red left cheek housing the horizontal carved beechwood U-saddle **Pitch Stick** (zero-dead-zone exponential bend curve + spring return) and narrow arched pale-granite **Stone Mod Wheel** (carved V-notch, hold-in-place, live Morph Wheel tracking, double-click reset), remaining playable across both `FRONT` and `EDIT` views.
+- **Playable 49-key Fatar keybed (`C2-C6`) & hardware performance cheek:** Extended the front panel (`1840 x 990`, default `0.75x` = `1380 x 743`) with a velocity-sensitive 49-key playable keyboard, QWERTY 2-octave input (`Z-M`, `Q-U`, `Esc` panic), and the staggered dark-slate/Signal-Red left cheek housing the horizontal carved beechwood U-saddle **Pitch Stick** (zero-dead-zone exponential bend curve + spring return) and narrow arched pale-granite **Stone Mod Wheel** (carved V-notch, hold-in-place, live Morph Wheel tracking, double-click reset), remaining playable across both `FRONT` and `EDIT` views.
 
 ## [0.1.1] - 2026-12-09
 

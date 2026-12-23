@@ -34,7 +34,7 @@ struct RingState
     float capAngleRad = 0.0f; // continuous endless encoder cap rotation angle
 };
 
-// Exact Nord Lead 3 OS v1.20 15-LED ring quantization (ROM $12938E / $129380)
+// Exact Lead 3 OS v1.20 15-LED ring quantization (ROM $12938E / $129380)
 int valToLedIdx(int val, RingColorClass colorClass = RingColorClass::ZeroOffGreen) noexcept;
 
 enum class ButtonStyle : uint8_t
@@ -88,7 +88,7 @@ void drawEditMiniKnob(juce::Graphics &g, juce::Rectangle<float> boundsPx, float 
 void drawEditReadoutPill(juce::Graphics &g, juce::Rectangle<float> boundsPx,
                          const juce::String &text, bool accent = false);
 
-// Authentic Clavia lower performance deck: Wooden Pitch Stick, Stone Mod Wheel, and 49-key Fatar Keybed (logical px)
+// Lower performance deck: Wooden Pitch Stick, Stone Mod Wheel, and 49-key Fatar Keybed (logical px)
 void drawWoodenPitchStick(juce::Graphics &g, juce::Rectangle<float> slotPx, float normMinus1To1, bool active);
 void drawStoneModWheel(juce::Graphics &g, juce::Rectangle<float> slotPx, float norm0To1, bool active);
 void drawPlayableKeybed(juce::Graphics &g, juce::Rectangle<float> keybedPx, uint64_t heldLo, uint64_t heldHi);

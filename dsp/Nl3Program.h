@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Complete Nord Lead 3 v1.20 Program model (native fields, lossless round-trip spares, and NL2 Unison extensions).
+// Complete Lead 3 v1.20 Program model (native fields, lossless round-trip spares, and NL2 Unison extensions).
 #pragma once
 #include "Nl3Params.h"
 #include <array>

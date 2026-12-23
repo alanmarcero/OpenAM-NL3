@@ -1,10 +1,10 @@
 # OpenAM-NL3
 
-Clean-room JUCE 8 virtual-analog, deep-FM, and morphing synthesizer plugin (VST3, AU, LV2, and Standalone) modeled on the Clavia Nord Lead 3 / Nord Rack 3 (OS v1.20) single-slot Program architecture. It comes pre-loaded with 256 factory programs from Alan Marcero's patch banks and requires no proprietary firmware or ROM dumps.
+Clean-room JUCE 8 virtual-analog, deep-FM, and morphing synthesizer plugin (VST3, AU, CLAP, LV2, and Standalone) modeled on the Lead 3 / Rack 3 (OS v1.20) single-slot Program architecture. It comes pre-loaded with 256 factory programs from Alan Marcero's patch banks and requires no proprietary firmware or ROM dumps.
 
-Unofficial project: not made, endorsed, or supported by Clavia DMI AB.
+Independent clean-room project: unaffiliated with and unendorsed by the original hardware manufacturer.
 
-> **OpenAM-NL3 vs. OpenAM-NL3-HW:** OpenAM-NL3 is a clean-room C++ synthesizer with pre-loaded patches, expanded Dual Unison (`NL3 UNISON` + 1-24 voice `UNISON STACK`), and no ROM requirement. If you want cycle-level emulation running original Clavia firmware ROMs on emulated MC68331 + 6x DSP56362 silicon, see [OpenAM-NL3-HW](https://github.com/alanmarcero/OpenAM-NL3-HW).
+> **OpenAM-NL3 vs. OpenAM-NL3-HW:** OpenAM-NL3 is a clean-room C++ synthesizer with pre-loaded patches, expanded Dual Unison (`NL3 UNISON` + 1-24 voice `UNISON STACK` with front-panel `Spread` and `ANALOG` Unison Model control), and no ROM requirement. If you want cycle-level emulation running original hardware firmware ROMs on emulated MC68331 + 6x DSP56362 silicon, see [OpenAM-NL3-HW](https://github.com/alanmarcero/OpenAM-NL3-HW).
 
 ![OpenAM-NL3 front panel](docs/screenshots/preview.png)
 
@@ -16,7 +16,7 @@ Unofficial project: not made, endorsed, or supported by Clavia DMI AB.
 - Six single filters (`LP`, `HP`, `BP` 6 dB Peak EQ, `BR`, `Classic` 24 dB ladder, `Dist LP`) and six multi-filters (`HP-LP` series, `LP+HP`, `LP+BP`, `BP+BP` parallel, `Peak3`, `Notch`) with 6/12/24 dB slopes, keyboard tracking, Osc 2 bypass, and `Noise3` filter routing.
 - Four independent Morph groups (`Velocity`, `Keyboard`, `Aftertouch / Ctrl Pedal`, `Wheel`) mapped across 26 mode-multiplexed destinations with sum-before-clamp evaluation, live 15-LED ring tracking, Morph Assign span editing, Monitor/Copy/Paste, and full 4x26 matrix editing in `EDIT View 2`.
 - Dual Unison and Chord Memory: `NL3 UNISON` provides the 5-virtual-voice true-stereo allpass-diffused ensemble with zero voice cost, while `UNISON STACK` (`NL2 1-24`) stacks 1 to 24 voices per note with independent detune, uncorrelated oscillator phases, and stereo spread across a pre-allocated 576-voice pool (24 logical notes x 24 stacked voices) with no polyphony loss. Both unison modes can run together, alongside learnable Chord Memory (up to 24 voices) with a clickable 2-octave editor in `EDIT View 3`.
-- In **Extended Settings → Tuning & Voice → Unison Model**, choose **Analog (60% detune)** for a tighter stack or **Analog (full detune)** for the full knob range. On **UNISON STACK** with four or more voices, **Unison Vintage** varies tuning, cutoff and gain. **Unison Body** steadies the fundamental in suitable subtractive patches. The **NL3 UNISON** stereo ensemble stays independent. **Classic** is the default for new and existing sessions.
+- Front-panel `ANALOG` Unison button (and **Extended Settings → Tuning & Voice → Unison Model**): left-click cycles **Analog (60% detune)**, **Analog (full detune)**, and **Classic** (right-click opens the Model, Body, and Vintage menu). On **UNISON STACK** with four or more voices, **Unison Vintage** varies tuning, cutoff, and gain, and **Unison Body** steadies the fundamental in suitable subtractive patches. The **NL3 UNISON** stereo ensemble stays independent. **Analog (60% detune)** is the default for new instances, while legacy sessions without a saved unison model recall **Classic**.
 - Arpeggiator with direction, octave, and clock-sync modes, 2/3/4-note sliding-window Sub-Arp, and clickable 16-step variable-length Mask grid.
 - Two-page hardware panel (`1840 x 768` native, `0.75x` default window): FRONT provides 26 encoders with 15-LED rings, a 2x16 backlit dot-matrix LCD, and a 3-digit 7-segment Pitch display; EDIT exposes all 220 host-automatable parameters across three views with right-click `Lock Param`, MIDI CC Learn/Map, and typed value entry.
 - Quality modes: `Standard 1x` (~10.9% single-core RTF for 24 voices at 48 kHz) and `HQ 2x` oversampling (~17.8% single-core RTF).
@@ -98,5 +98,3 @@ cmake --build build-tests
 ## License
 
 Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Bundled UI fonts (`Michroma`, `Archivo`, `Jost`, `JetBrains Mono`) are licensed under the SIL Open Font License 1.1 (see `fonts/`).
-
-Nord, Nord Lead, and Nord Rack are trademarks of Clavia DMI AB and are used solely for factual reference.

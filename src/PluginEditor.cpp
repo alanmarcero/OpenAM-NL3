@@ -41,6 +41,7 @@ enum FrontAction : int
     ACT_LEGATO_MODE,
     ACT_NL3_UNISON,
     ACT_NL2_UNISON,
+    ACT_UNISON_ANALOG,
 
     ACT_MORPH_VEL,
     ACT_MORPH_KBD,
@@ -88,8 +89,8 @@ constexpr std::array<int, sizeof...(Is)> makeKeyIndices(std::index_sequence<Is..
 
 constexpr auto kAllKeyIndices = makeKeyIndices(std::make_index_sequence<kNumKeys>{});
 
-// Authentic Clavia zero-dead-zone exponential pitch-stick transfer curve
-float applyNordPitchStickCurve(float linearNorm) noexcept
+// Zero-dead-zone exponential pitch-stick transfer curve
+float applyPitchStickCurve(float linearNorm) noexcept
 {
     const float c = std::clamp(linearNorm, -1.0f, 1.0f);
     const float a = std::abs(c);
@@ -263,12 +264,12 @@ void OpenAmNl3Editor::buildControlDefs()
 
     // 6 Top-Row White-Pointer Performance Knobs
     topKnobs_ = {
-        {{21.5f,  27.5f}, nl3::P_MASTER_VOL,        "LEVEL",  true,  -1},
-        {{84.8f,  29.0f}, nl3::P_ARP_RATE,          "Rate",   false, nl3::P_ARP_SYNC},
-        {{123.2f, 29.0f}, nl3::P_GLIDE_RATE,        "Rate",   false, -1},
-        {{162.5f, 29.0f}, nl3::P_NL3_UNISON_DETUNE, "Detune", false, -1},
-        {{179.0f, 29.0f}, nl3::P_NL2_STACK,         "Stack",  false, -1},
-        {{194.5f, 29.0f}, nl3::P_NL2_SPREAD,        "Spread", false, -1},
+        {{21.5f,   27.5f}, nl3::P_MASTER_VOL,        "LEVEL",  true,  -1},
+        {{84.8f,   29.0f}, nl3::P_ARP_RATE,          "Rate",   false, nl3::P_ARP_SYNC},
+        {{123.2f,  29.0f}, nl3::P_GLIDE_RATE,        "Rate",   false, -1},
+        {{161.5f,  29.0f}, nl3::P_NL3_UNISON_DETUNE, "Detune", false, -1},
+        {{178.25f, 29.0f}, nl3::P_NL2_STACK,         "Stack",  false, -1},
+        {{195.0f,  29.0f}, nl3::P_NL2_SPREAD,        "Spread", false, -1},
     };
 
     // Sculpted Hardware Buttons across Top Bar & FRONT Sound Panel
@@ -301,9 +302,10 @@ void OpenAmNl3Editor::buildControlDefs()
         {{104.0f, 55.5f}, BS::CharcoalH, ACT_KB_HOLD,       nl3::P_KB_HOLD,      "", "Keyboard / Arp Hold latch (Shift+click: Panic)"},
         {{123.2f, 55.5f}, BS::CharcoalH, ACT_GLIDE_MODE,    nl3::P_GLIDE_MODE,   "", "Glide Mode (Off / On / Auto)"},
         {{142.4f, 36.0f}, BS::CharcoalH, ACT_MONO_MODE,     nl3::P_MONO_MODE,    "", "Poly / Mono Voice Mode (Shift+click: cycle Last / Lo / Hi)"},
-        {{142.4f, 55.5f}, BS::CharcoalH, ACT_LEGATO_MODE,   nl3::P_LEGATO_MODE,  "", "Mono / Polyphonic Legato Mode"},
-        {{162.5f, 55.5f}, BS::CharcoalH, ACT_NL3_UNISON,    nl3::P_NL3_UNISON,   "", "NL3 UNISON: classic 5-virtual-voice stereo ensemble (zero polyphony loss)"},
-        {{186.75f,55.5f}, BS::CharcoalH, ACT_NL2_UNISON,    nl3::P_NL2_UNISON,   "", "UNISON STACK (NL2): enable true 1-24 voice stacked stereo unison (zero polyphony loss)"},
+        {{142.4f,  55.5f}, BS::CharcoalH, ACT_LEGATO_MODE,   nl3::P_LEGATO_MODE,  "", "Mono / Polyphonic Legato Mode"},
+        {{161.5f,  55.5f}, BS::CharcoalH, ACT_NL3_UNISON,    nl3::P_NL3_UNISON,   "", "NL3 UNISON: classic 5-virtual-voice stereo ensemble (zero polyphony loss)"},
+        {{178.25f, 55.5f}, BS::CharcoalH, ACT_NL2_UNISON,    nl3::P_NL2_UNISON,   "", "UNISON STACK (NL2): enable true 1-24 voice stacked stereo unison (zero polyphony loss)"},
+        {{195.0f,  55.5f}, BS::CharcoalH, ACT_UNISON_ANALOG, -1,                  "", "Analog Unison Model: click to cycle Analog 60% / Analog Full / Classic (right-click for Model, Body & Vintage menu)"},
 
         // Bottom-Left Utility Column (FRONT only)
         {{22.8f,  81.6f}, BS::CompactH,   ACT_MORPH_VEL,  -1, "", "Latch Velocity Morph Assign (Shift+click: Clear group)"},
@@ -445,23 +447,24 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
     drawLabel(g, "Hi",       {146.0f, 41.2f}, 1.85f, col::inkShiftGrey, Face::archivoCond);
     drawLabel(g, "Legato",   {143.2f, 49.4f}, 1.9f, col::inkWhite, Face::archivoCond);
 
-    // Expanded UNISON Module labels & razor-symmetric routing brackets
-    drawLabel(g, "Detune",   {162.5f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
-    drawLabel(g, "Stack",    {179.0f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
-    drawLabel(g, "Spread",   {194.5f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    // Expanded UNISON Module labels & symmetric routing brackets
+    drawLabel(g, "Detune",   {161.5f,  20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "Stack",    {178.25f, 20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
+    drawLabel(g, "Spread",   {195.0f,  20.6f}, 1.95f, col::inkWhite, Face::archivoBold);
     g.setColour(col::inkWhite.withAlpha(0.32f));
-    g.drawLine(px(162.5f), px(40.2f), px(179.0f), px(40.2f), 1.0f);
+    g.drawLine(px(161.5f), px(39.8f), px(178.25f), px(39.8f), 1.0f);
     g.setColour(col::inkWhite.withAlpha(0.72f));
-    g.drawLine(px(162.5f), px(36.2f), px(162.5f), px(42.0f), 1.15f);
-    g.drawLine(px(179.0f), px(36.2f), px(179.0f), px(40.2f), 1.15f);
-    g.drawLine(px(194.5f), px(36.2f), px(194.5f), px(40.2f), 1.15f);
-    g.drawLine(px(179.0f), px(40.2f), px(194.5f), px(40.2f), 1.15f);
-    g.drawLine(px(186.75f), px(40.2f), px(186.75f), px(42.0f), 1.15f);
+    g.drawLine(px(161.5f), px(36.2f), px(161.5f), px(41.8f), 1.15f);
+    g.drawLine(px(178.25f), px(36.2f), px(178.25f), px(41.8f), 1.15f);
+    g.drawLine(px(195.0f), px(36.2f), px(195.0f), px(41.8f), 1.15f);
+    g.drawLine(px(178.25f), px(39.8f), px(195.0f), px(39.8f), 1.15f);
 
-    drawLabel(g, "NL3 UNISON",   {162.5f,  48.2f}, 1.95f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 24.0f);
-    drawLabel(g, "Ensemble",     {162.5f,  61.0f}, 1.70f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 22.0f);
-    drawLabel(g, "UNISON STACK", {186.75f, 48.2f}, 1.90f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 26.0f);
-    drawLabel(g, "NL2  1-24",    {186.75f, 61.0f}, 1.70f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 24.0f);
+    drawLabel(g, "NL3 UNI",  {161.5f,  48.2f}, 1.85f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 16.0f);
+    drawLabel(g, "Ensemble", {161.5f,  61.0f}, 1.65f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 16.0f);
+    drawLabel(g, "STACK",    {178.25f, 48.2f}, 1.85f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 16.0f);
+    drawLabel(g, "1-24",     {178.25f, 61.0f}, 1.65f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 16.0f);
+    drawLabel(g, "ANALOG",   {195.0f,  48.2f}, 1.85f, col::inkWhite, Face::archivoCond, juce::Justification::centred, 16.0f);
+    drawLabel(g, "Model",    {195.0f,  61.0f}, 1.65f, col::inkShiftGrey, Face::archivoCond, juce::Justification::centred, 16.0f);
 
     // Top-Center Slate labels
     drawLabel(g, "PROGRAM / DATA", {317.8f, 27.5f}, 1.85f, col::amber, Face::archivoCond, juce::Justification::centred, 26.0f);
@@ -619,7 +622,7 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
         drawEncoderBaseStatic(g, enc.centerMm, enc.radiusScale);
     }
 
-    // Bake all 46 unpressed, unhovered, unhighlighted sculpted buttons onto static cache
+    // Bake all 47 unpressed, unhovered, unhighlighted sculpted buttons onto static cache
     for (const auto &b : buttons_)
         drawSculptedButton(g, b.centerMm, b.style, false, false, false, b.capLabel);
 }
@@ -764,9 +767,10 @@ void OpenAmNl3Editor::paintDynamicTopBar(juce::Graphics &g, juce::Rectangle<floa
     drawLedIfVis({146.0f, 44.6f}, false, (mono && prio == 2) ? 1.0f : 0.0f);
     drawLedIfVis({136.0f, 49.4f}, false, proc_.getEffectiveParamValue(nl3::P_LEGATO_MODE) ? 1.0f : 0.0f);
 
-    // Dual Unison Green LEDs (NL3 UNISON & NL2 UNISON, razor-symmetric under knobs)
-    drawLedIfVis({162.5f,  43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) ? 1.0f : 0.0f);
-    drawLedIfVis({186.75f, 43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) ? 1.0f : 0.0f);
+    // Unison Green LEDs (NL3 UNI, STACK 1-24, ANALOG Model)
+    drawLedIfVis({161.5f,  43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL3_UNISON) ? 1.0f : 0.0f);
+    drawLedIfVis({178.25f, 43.8f}, true, proc_.getEffectiveParamValue(nl3::P_NL2_UNISON) ? 1.0f : 0.0f);
+    drawLedIfVis({195.0f,  43.8f}, true, proc_.getExtendedSettings().rt.unisonModel != 0 ? 1.0f : 0.0f);
 
     // Compare LED + Page Switcher Green LEDs (positioned cleanly directly above FRONT / EDIT caps)
     drawLedIfVis({296.5f, 49.6f}, false, proc_.isComparing() ? 1.0f : 0.0f);
@@ -1105,7 +1109,7 @@ float OpenAmNl3Editor::pitchStickFromX(float pxX, bool fine) noexcept
     const auto slot = pitchStickSlotPx();
     const float scale = fine ? 2.5f : 1.0f;
     const float linear = (pxX - slot.getCentreX()) / (slot.getWidth() * 0.36f * scale);
-    return applyNordPitchStickCurve(linear);
+    return applyPitchStickCurve(linear);
 }
 
 void OpenAmNl3Editor::releaseAllPerformanceInputs()
@@ -1211,10 +1215,13 @@ void OpenAmNl3Editor::timerCallback()
     const uint32_t ccRevNow = proc_.midiCc.revision();
     const uint8_t muteNow = proc_.getSectionMuteMask();
     const bool compNow = proc_.isComparing();
-    const bool panelMetaChanged = (ccRevNow != lastMidiCcRev_) || (muteNow != lastMuteMask_) || (compNow != lastComparing_);
+    const int unisonNow = proc_.getExtendedSettings().rt.unisonModel;
+    const bool panelMetaChanged = (ccRevNow != lastMidiCcRev_) || (muteNow != lastMuteMask_)
+                               || (compNow != lastComparing_) || (unisonNow != lastUnisonModel_);
     lastMidiCcRev_ = ccRevNow;
     lastMuteMask_ = muteNow;
     lastComparing_ = compNow;
+    lastUnisonModel_ = unisonNow;
 
     if (pageChanged || paramsChanged || panelMetaChanged) {
         if (uiPage_ == 1 || pageChanged || panelMetaChanged || !hasParamVals_) {
@@ -1533,6 +1540,10 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
             if (pid == nl3::P_ARP_RATE && proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) != 0)
                 pid = nl3::P_ARP_SYNC_DIV;
             proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this);
+            return;
+        }
+        if (hb >= 0 && buttons_[static_cast<size_t>(hb)].actionId == ACT_UNISON_ANALOG) {
+            showUnisonModelMenu();
             return;
         }
         if (hb >= 0 && buttons_[static_cast<size_t>(hb)].primaryParamId >= 0) {
@@ -2133,6 +2144,14 @@ void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
                          next != 0 ? (juce::String(stackCount) + " Voices") : "1 Voice");
         return;
     }
+    case ACT_UNISON_ANALOG: {
+        auto s = proc_.getExtendedSettings();
+        const int next = (s.rt.unisonModel == 1) ? 2 : (s.rt.unisonModel == 2 ? 0 : 1);
+        s.rt.unisonModel = next;
+        proc_.applyExtendedSettings(s);
+        showTransientLcd("Unison Model", next == 1 ? "Analog 60%" : (next == 2 ? "Analog Full" : "Classic"));
+        return;
+    }
 
     case ACT_MORPH_VEL:
     case ACT_MORPH_KBD:
@@ -2388,6 +2407,49 @@ void OpenAmNl3Editor::showSynthMenu()
                 return;
             }
             if (sel == 7) { setActivePage(1); setEditTab(2); }
+        });
+}
+
+void OpenAmNl3Editor::showUnisonModelMenu()
+{
+    const auto cur = proc_.getExtendedSettings().rt;
+    juce::PopupMenu menu;
+    menu.addSectionHeader("UNISON MODEL");
+    menu.addItem(1, "Analog (60% detune)", true, cur.unisonModel == 1);
+    menu.addItem(2, "Analog (full detune)", true, cur.unisonModel == 2);
+    menu.addItem(3, "Classic", true, cur.unisonModel == 0);
+    menu.addSeparator();
+
+    juce::PopupMenu bodySub;
+    juce::PopupMenu vintSub;
+    for (int i = 0; i <= 4; ++i) {
+        const float v = static_cast<float>(i) * 0.25f;
+        const juce::String lbl = juce::String(i * 25) + "%";
+        bodySub.addItem(10 + i, lbl, true, std::abs(cur.unisonBody - v) < 0.13f);
+        vintSub.addItem(20 + i, lbl, true, std::abs(cur.unisonVintage - v) < 0.13f);
+    }
+    menu.addSubMenu("Unison Body", bodySub);
+    menu.addSubMenu("Unison Vintage", vintSub);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        [this](int sel) {
+            if (sel <= 0)
+                return;
+            auto s = proc_.getExtendedSettings();
+            if (sel == 1 || sel == 2 || sel == 3) {
+                s.rt.unisonModel = (sel == 3) ? 0 : sel;
+                proc_.applyExtendedSettings(s);
+                showTransientLcd("Unison Model", s.rt.unisonModel == 1 ? "Analog 60%" : (s.rt.unisonModel == 2 ? "Analog Full" : "Classic"));
+            } else if (sel >= 10 && sel <= 14) {
+                s.rt.unisonBody = static_cast<float>(sel - 10) * 0.25f;
+                proc_.applyExtendedSettings(s);
+                showTransientLcd("Unison Body", juce::String((sel - 10) * 25) + "%");
+            } else if (sel >= 20 && sel <= 24) {
+                s.rt.unisonVintage = static_cast<float>(sel - 20) * 0.25f;
+                proc_.applyExtendedSettings(s);
+                showTransientLcd("Unison Vintage", juce::String((sel - 20) * 25) + "%");
+            }
+            repaint();
         });
 }
 
