@@ -5,3 +5,4 @@ build-tests/
 *.png
 !docs/screenshots/*.png
 !assets/icon.png
+.release-repo/
