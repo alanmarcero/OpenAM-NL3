@@ -128,6 +128,7 @@ private:
     void showInitMenu();
     void showClockMenu();
     void showSynthMenu();
+    void showUnisonModelMenu();
     void showTransientLcd(const juce::String &l1, const juce::String &l2);
     void showPitchStickLcd(float bend);
     void showModWheelLcd(float norm01);
@@ -217,6 +218,7 @@ private:
     uint32_t lastMidiCcRev_ = 0;
     uint8_t lastMuteMask_ = 0;
     bool lastComparing_ = false;
+    int lastUnisonModel_ = -1;
     int lastAbSlot_ = -1;
     bool lastCanUndo_ = false;
     bool lastCanRedo_ = false;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Verification tests for the complete 95-CC Nord Lead 3 hardware MIDI mapper.
+// Verification tests for the complete 95-CC Lead 3 hardware MIDI mapper.
 #include "Nl3Midi.h"
 #include <cstdio>
 #include <set>

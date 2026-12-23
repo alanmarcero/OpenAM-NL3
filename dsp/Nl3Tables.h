@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Pure lookup tables and hardware-verified quantization math for the Nord Lead 3 v1.20 engine.
+// Pure lookup tables and hardware-verified quantization math for the Lead 3 v1.20 engine.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -75,7 +75,7 @@ inline double midiNoteToHz(double midiNote) noexcept
     return 440.0 * fastExp2((midiNote - 69.0) / 12.0);
 }
 
-// Clavia fixed-point bucket formula: ((v * N) >> 7) + minVal (verified to single-step boundaries).
+// Hardware fixed-point bucket formula: ((v * N) >> 7) + minVal (verified to single-step boundaries).
 inline int bucketQuantize(int v, int numSteps, int minVal) noexcept
 {
     const int clamped = std::clamp(v, 0, 127);
@@ -306,6 +306,9 @@ inline double stackPanPosition(int voiceIndex, int totalVoices, double spreadPct
 {
     if (totalVoices <= 1)
         return 0.0;
+    const double spread = std::clamp(spreadPct, 0.0, 100.0) * 0.01;
+    if (totalVoices == 2)
+        return std::clamp((voiceIndex == 0 ? -0.70710678 : 0.70710678) * spread, -1.0, 1.0);
     const int mirror = totalVoices - 1 - voiceIndex;
     if (voiceIndex == mirror)
         return 0.0;
@@ -316,7 +319,6 @@ inline double stackPanPosition(int voiceIndex, int totalVoices, double spreadPct
     const bool isHighHalf = voiceIndex > mirror;
     const bool flipSign = (pairIdx & 1) != 0;
     const double sign = (isHighHalf != flipSign) ? 1.0 : -1.0;
-    const double spread = std::clamp(spreadPct, 0.0, 100.0) * 0.01;
     return std::clamp(sign * mag * spread, -1.0, 1.0);
 }
 

@@ -9,7 +9,7 @@ namespace nl3
 // and the detune between learned chord positions remain independent.
 struct AnalogUnison
 {
-    int model = 0;
+    int model = 1;
     double vintage = 1.0;
     double body = 1.0;
 

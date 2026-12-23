@@ -1961,13 +1961,11 @@ juce::File OpenAmNl3Processor::renderPreviewWav() const
     constexpr double sr = 44100.0;
     offline->prepare(sr);
     const auto rt = getExtendedSettings().rt;
-    if (rt.unisonModel) {
-        nl3::ExtendedVoiceConfig config;
-        config.unison = {rt.unisonModel, rt.unisonVintage, rt.unisonBody};
-        config.vintageDrift = rt.vintageDrift;
-        config.voiceSpread = rt.voiceSpread;
-        offline->setExtendedConfig(config);
-    }
+    nl3::ExtendedVoiceConfig config;
+    config.unison = {rt.unisonModel, rt.unisonVintage, rt.unisonBody};
+    config.vintageDrift = rt.vintageDrift;
+    config.voiceSpread = rt.voiceSpread;
+    offline->setExtendedConfig(config);
     offline->loadProgram(getCurrentProgramSnapshot(), false);
     constexpr int totalSamples = static_cast<int>(sr * 2.0);
     constexpr int holdSamples = static_cast<int>(sr * 1.1);

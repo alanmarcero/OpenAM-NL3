@@ -239,8 +239,8 @@ void testMalformedInputs()
     // Wrong vendor / model / msg type
     uint8_t bad[nl3::SYX_PROGRAM_SIZE];
     std::memcpy(bad, good, sizeof(bad));
-    bad[1] = 0x43; // Yamaha
-    CHECK(!nl3::decodeSyxProgram(bad, sizeof(bad), out), "Non-Clavia vendor must fail");
+    bad[1] = 0x43;
+    CHECK(!nl3::decodeSyxProgram(bad, sizeof(bad), out), "Mismatched vendor ID must fail");
 
     std::memcpy(bad, good, sizeof(bad));
     bad[3] = 0x04; // NL2

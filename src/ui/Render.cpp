@@ -401,7 +401,7 @@ void drawEncoderScaleMarks(juce::Graphics &g, juce::Point<float> centerMm, Encod
 
     const float rTextMm = 12.85f * radiusScale;
     if (scale == EncoderScale::ZeroToTen) {
-        // Real Nord Lead 3 puts symmetric 0 / 5 / 10 marks at LED 0 (-135 deg), LED 7 (12:00), LED 14 (+135 deg)
+        // Lead 3 puts symmetric 0 / 5 / 10 marks at LED 0 (-135 deg), LED 7 (12:00), LED 14 (+135 deg)
         static constexpr int kIdx[3] = {0, 7, 14};
         static const char *const kLbl[3] = {"0", "5", "10"};
         for (int i = 0; i < 3; ++i) {
@@ -441,7 +441,7 @@ int valToLedIdx(int val, RingColorClass colorClass) noexcept
 {
     const int v = std::clamp(val, 0, 127);
     if (colorClass == RingColorClass::BipolarCenterGreen) {
-        // Real Nord Lead 3 OS v1.20 bipolar LED table ($129380): ONLY 64 lights center LED 7 GREEN
+        // Lead 3 OS v1.20 bipolar LED table ($129380): ONLY 64 lights center LED 7 GREEN
         static constexpr int kBip[14] = {8, 17, 26, 35, 45, 54, 63, 64, 73, 82, 91, 100, 109, 118};
         for (int i = 0; i < 14; ++i) {
             if (v <= kBip[i])
@@ -449,7 +449,7 @@ int valToLedIdx(int val, RingColorClass colorClass) noexcept
         }
         return 14;
     }
-    // Real Nord Lead 3 OS v1.20 unipolar LED table ($12938E): ONLY 0 lights LED 0 GREEN, >=1 jumps to LED 1 RED
+    // Lead 3 OS v1.20 unipolar LED table ($12938E): ONLY 0 lights LED 0 GREEN, >=1 jumps to LED 1 RED
     static constexpr int kUni[14] = {0, 10, 20, 30, 39, 49, 59, 68, 78, 88, 97, 107, 117, 126};
     for (int i = 0; i < 14; ++i) {
         if (v <= kUni[i])
@@ -498,7 +498,7 @@ void drawLedRingEncoder(juce::Graphics &g, juce::Point<float> centerMm,
                       rOuter * 2.0f - 1.4f, rOuter * 2.0f - 1.4f, 1.3f);
     }
 
-    // 2. Draw ONLY the lit radial LED bars (exact Nord Lead 3 OS v1.20 quantization)
+    // 2. Draw ONLY the lit radial LED bars (exact Lead 3 OS v1.20 quantization)
     const int baseIdx = valToLedIdx(state.baseVal, colorClass);
     const int liveIdx = valToLedIdx(state.liveVal, colorClass);
     const int destIdx = valToLedIdx(std::clamp(state.baseVal + state.morphDelta, 0, 127), colorClass);
@@ -1047,7 +1047,7 @@ void drawEditReadoutPill(juce::Graphics &g, juce::Rectangle<float> boundsPx,
 
 void drawWoodenPitchStick(juce::Graphics &g, juce::Rectangle<float> slot, float normMinus1To1, bool active)
 {
-    // Authentic Clavia horizontal carved Scandinavian beechwood U-saddle Pitch Stick
+    // Horizontal carved Scandinavian beechwood U-saddle Pitch Stick
     g.setColour(juce::Colour(0xff06070a));
     g.fillRoundedRectangle(slot.expanded(1.2f), 2.5f);
     juce::ColourGradient slotGrad(juce::Colour(0xff050608), slot.getX(), slot.getY(),
@@ -1138,7 +1138,7 @@ void drawWoodenPitchStick(juce::Graphics &g, juce::Rectangle<float> slot, float 
 
 void drawStoneModWheel(juce::Graphics &g, juce::Rectangle<float> slot, float norm0To1, bool active)
 {
-    // Authentic Clavia narrow arched pale Swedish stone Modulation Wheel with carved V-notch
+    // Narrow arched pale Swedish stone Modulation Wheel with carved V-notch
     g.setColour(juce::Colour(0xff050608));
     g.fillRoundedRectangle(slot.expanded(1.2f), 2.5f);
     g.setColour(active ? col::amber : juce::Colours::white.withAlpha(0.16f));

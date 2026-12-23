@@ -896,6 +896,14 @@ void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
 
 void testAnalogStack()
 {
+    CHECK(nl3::AnalogUnison{}.model == 1, "AnalogUnison default model must be 1 (Analog 60%)");
+    const double p2L = nl3::tables::stackPanPosition(0, 2, 100.0);
+    const double p2R = nl3::tables::stackPanPosition(1, 2, 100.0);
+    const double meanPan2 = 0.5 * (p2L * p2L + p2R * p2R);
+    CHECK(std::abs(p2L + 0.70710678) < 1e-6 && std::abs(p2R - 0.70710678) < 1e-6
+              && std::abs(meanPan2 - 0.5) < 1e-5,
+          "2-voice stack pan must be +-0.70710678 with mean(pan^2) = 0.500");
+
     auto render = [](int count, int model, double body, bool fm) {
         auto engine = std::make_unique<nl3::Nl3Engine>();
         engine->prepare(48000.0);
@@ -983,10 +991,13 @@ void testUnisonStackAudioQuality()
     CHECK(fund4 > fund1 * 0.45 && fund8 > fund1 * 0.45 && fund24 > fund1 * 0.45,
           "Unison stack attack fundamental must not suffer k/N phase cancellation");
 
-    // 3. Sustained RMS stability, loudness parity, stereo width & mono compatibility (alone and with NL3 UNISON)
-    auto measureStack = [&](int stackCount, bool nl3UnisonOn) {
+    // 3. Sustained RMS stability, loudness parity, stereo width & mono compatibility (Classic & default Analog 60%)
+    auto measureStack = [&](int stackCount, bool nl3UnisonOn, int unisonModel = 0) {
         nl3::Nl3Engine eng;
         eng.prepare(SR);
+        nl3::ExtendedVoiceConfig cfg;
+        cfg.unison.model = unisonModel;
+        eng.setExtendedConfig(cfg);
         nl3::Program p = nl3::Program::soundInit();
         p.core[nl3::P_NL3_UNISON] = nl3UnisonOn ? 1 : 0;
         p.core[nl3::P_NL3_UNISON_DETUNE] = 36;
@@ -1057,6 +1068,10 @@ void testUnisonStackAudioQuality()
     CHECK(s8.sideRatio > 0.45 && s24.sideRatio > 0.45, "Unison stack with 100% Spread must deliver wide stereo image");
     CHECK(s8.monoRatio > 0.50 && s24.monoRatio > 0.50, "Unison stack must retain solid mono compatibility");
     CHECK(s8Both.sideRatio > 0.45, "Layering classic NL3 UNISON over Unison Stack must preserve wide stereo separation");
+
+    const auto s8Analog = measureStack(8, false, nl3::AnalogUnison{}.model);
+    CHECK(s8Analog.minToMean > 0.78 && s8Analog.sideRatio > 0.28 && s8Analog.monoRatio > 0.85,
+          "Default Analog 60% stack must steady fundamental while keeping stereo width");
 }
 
 void benchmarkCpuRtf()

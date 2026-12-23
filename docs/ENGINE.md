@@ -1,6 +1,6 @@
 # OpenAM-NL3 Clean-Room DSP Architecture
 
-`OpenAM-NL3` implements the Clavia Nord Lead 3 (OS v1.20) single-slot 24-voice synthesis architecture in clean-room C++17 (`dsp/`), separating documented hardware rules, corpus-verified constants, and unmeasured DSP estimates transparently.
+`OpenAM-NL3` implements the Lead 3 / Rack 3 (OS v1.20) single-slot 24-voice synthesis architecture in clean-room C++17 (`dsp/`), separating documented hardware rules, corpus-verified constants, and unmeasured DSP estimates transparently.
 
 ## 1. Signal Flow & Voice Pool
 
@@ -42,7 +42,7 @@ MIDI / Arpeggiator (Main + Sub-Arp + 16-Step Mask)
 
 ## 3. Estimated Curves (`// estimate:` in Code)
 
-Where Clavia did not publish internal lookup tables, clean-room curves calibrated to documented endpoints and corpus anchors are tagged `// estimate:` in `dsp/`:
+Where internal hardware lookup tables are unpublished, clean-room curves calibrated to documented endpoints and corpus anchors are tagged `// estimate:` in `dsp/`:
 - FM/DFM peak modulation index (`~4*PI` rad) and LFM/Filter FM peak Hz deviation (`8 kHz` / `6 kHz`).
 - Hard Sync slave ceiling (`+48` semitones) and Sine self-feedback ceiling (`1.45` rad).
 - Envelope time interpolation between the 8 silkscreen tick marks (`0.5 ms..45 s`), sustain dB taper, and pitch modulation ceiling above `amt=58` (`60` semitones at `127`).

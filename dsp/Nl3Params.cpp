@@ -507,7 +507,7 @@ std::string formatParamValue(int id, int val, const Program *prog)
     case P_NL3_UNISON_DETUNE:
     case P_NL2_UNISON_DETUNE:
     case P_MASTER_VOL: {
-        // Real Nord Lead 3 OS v1.20 0.00..9.92 / 10.0 formatting (ROM $10995E): val >= 1 never reads 0.00
+        // Lead 3 OS v1.20 0.00..9.92 / 10.0 formatting (ROM $10995E): val >= 1 never reads 0.00
         const int v = std::clamp(val, 0, 127);
         if (v >= 127)
             return "10.0";

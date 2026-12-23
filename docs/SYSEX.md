@@ -1,15 +1,15 @@
 # OpenAM-NL3 SysEx & MIDI File Specification
 
-`OpenAM-NL3` reads and writes native 261-byte Nord Lead 3 / Nord Rack 3 OS v1.18 and v1.20 Program dumps in both raw System Exclusive (`.syx`) and Standard MIDI File (`.mid`) formats.
+`OpenAM-NL3` reads and writes native 261-byte Lead 3 / Rack 3 OS v1.18 and v1.20 Program dumps in both raw System Exclusive (`.syx`) and Standard MIDI File (`.mid`) formats.
 
-This implementation was verified 100% byte-for-byte round-trip across **1,264** standalone hardware Programs (1,008 Clavia Factory Bank programs + 256 Alan M. hardware programs) and **652** embedded Performance-slot programs.
+This implementation was verified 100% byte-for-byte round-trip across **1,264** standalone hardware Programs (1,008 Factory Bank programs + 256 Alan M. hardware programs) and **652** embedded Performance-slot programs.
 
 ## 1. 261-Byte Program SysEx Envelope
 
 | Byte Offset | Len | Field | Verified Value |
 |------------:|----:|-------|----------------|
 | `0` | 1 | SysEx Start | `0xF0` |
-| `1` | 1 | Manufacturer ID | `0x33` (Clavia) |
+| `1` | 1 | Manufacturer ID | `0x33` |
 | `2` | 1 | Device ID | `0x00`–`0x7F` (`0x7F` = All) |
 | `3` | 1 | Model ID | `0x09` (NL3) |
 | `4` | 1 | Message Type | `0x20` (Slot dump) or `0x21` (Memory location dump) |
@@ -53,5 +53,5 @@ This implementation was verified 100% byte-for-byte round-trip across **1,264** 
 
 ## 4. Standard MIDI Files (`.mid`) & OpenAM-NL3 Extended Presets
 
-- `.mid` banks wrap the exact same 261-byte SysEx messages inside Format 0 SMF SysEx events (`0xF0 <VLQ> ... 0xF7`). Clavia factory `.mid` files store messages in alphabetical order, so `loadSyxOrMidBank` supports sorting by the authoritative location byte (`msg[6]`).
+- `.mid` banks wrap the exact same 261-byte SysEx messages inside Format 0 SMF SysEx events (`0xF0 <VLQ> ... 0xF7`). Factory `.mid` files store messages in alphabetical order, so `loadSyxOrMidBank` supports sorting by the authoritative location byte (`msg[6]`).
 - Extended OpenAM-NL3 features (`NL2 UNISON`, `STACK 1–24`, `NL2 Detune`, `Spread`, and `Chord Memory > 15` voices) are persisted cleanly in plugin state and `.oamnl3` XML files. Exporting a program with extended settings to native `.syx` writes a 100% hardware-compatible 261-byte dump (capping `chord_mem_count` at 15 and omitting `NL2 UNISON`) and warns the user when extended parameters are not representable in hardware SysEx.

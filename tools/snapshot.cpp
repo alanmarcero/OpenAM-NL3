@@ -217,7 +217,7 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         ed.paintEntireComponent(tg, false);
     }
 
-    // 8. Authentic Clavia Wooden Pitch Stick, Stone Mod Wheel, and 49-key Fatar Keybed interaction checks
+    // 8. Wooden Pitch Stick, Stone Mod Wheel, Unison Analog Button, and 49-key Fatar Keybed interaction checks
     ed.setSize(nl3ui::PANEL_W, ed.totalHeightForScale(1.0f));
     auto makeMouse = [&](juce::Point<float> panelPos,
                          juce::ModifierKeys mods = juce::ModifierKeys::leftButtonModifier) {
@@ -256,6 +256,33 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     ed.mouseWheelMove(makeMouse(wheelSlot.getCentre(), juce::ModifierKeys()), wd);
     check(std::abs(proc.getTelemetry().modWheel - 0.10f) < 0.005f, "Stone Mod Wheel scroll accumulates ticks");
     ed.mouseDoubleClick(makeMouse(wheelSlot.getCentre()));
+
+    // 8b-unison. Front-panel ANALOG button defaults to model 1 (Analog 60%) and cycles 1 -> 2 -> 0 -> 1
+    check(proc.getExtendedSettings().rt.unisonModel == 1,
+          "New processor instance must default unisonModel to 1 (Analog 60%)");
+    const juce::Point<float> analogBtnPx{195.0f * nl3ui::MM, 55.5f * nl3ui::MM};
+    ed.mouseDown(makeMouse(analogBtnPx));
+    ed.mouseUp(makeMouse(analogBtnPx));
+    check(proc.getExtendedSettings().rt.unisonModel == 2,
+          "First ANALOG button click must cycle unisonModel 1 -> 2 (Analog Full)");
+    ed.mouseDown(makeMouse(analogBtnPx));
+    ed.mouseUp(makeMouse(analogBtnPx));
+    check(proc.getExtendedSettings().rt.unisonModel == 0,
+          "Second ANALOG button click must cycle unisonModel 2 -> 0 (Classic)");
+    ed.mouseDown(makeMouse(analogBtnPx));
+    ed.mouseUp(makeMouse(analogBtnPx));
+    check(proc.getExtendedSettings().rt.unisonModel == 1,
+          "Third ANALOG button click must cycle unisonModel 0 -> 1 (Analog 60%)");
+
+    // Verify legacy XML without unisonModel attribute loads Classic (0)
+    {
+        juce::XmlElement legacyXml("OpenAMExtendedSettings");
+        legacyXml.setAttribute("version", 1);
+        suite::ExtendedSettings legacyS;
+        check(legacyS.rt.unisonModel == 1, "Default ExtendedSettings unisonModel must be 1");
+        legacyS.fromXml(&legacyXml);
+        check(legacyS.rt.unisonModel == 0, "Legacy XML without unisonModel must load Classic (0)");
+    }
 
     // 8c. All 49 keys (white + Fatar-offset black keys) press, light up, and release cleanly
     const std::array<int, 49> allKeys = [&] {

@@ -358,7 +358,7 @@ void drawChassisBase(juce::Graphics &g)
     drawLabel(g, "ADVANCED SUBTRACTIVE SYNTHESIZER", {376.0f, 179.3f}, 2.15f,
               col::inkWhite.withAlpha(0.92f), Face::michroma, juce::Justification::centredRight, 120.0f);
 
-    // Authentic Nord Lead 3 lower left-hand cheek overlay: dark slate Lexan + diagonal Signal Red lower-left bevel
+    // Lead 3 lower left-hand cheek overlay: dark slate Lexan + diagonal Signal Red lower-left bevel
     {
         juce::Path cheekLexan;
         constexpr float x0 = 24.0f;

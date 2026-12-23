@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Nord Lead 3 Single (6 modes) and Multi (6 modes) ZDF filter section, including BP 6 dB Peak EQ, Classic, Dist LP, Multi Peak/Notch.
+// Lead 3 Single (6 modes) and Multi (6 modes) ZDF filter section, including BP 6 dB Peak EQ, Classic, Dist LP, Multi Peak/Notch.
 #pragma once
 #include "Nl3Tables.h"
 #include <algorithm>
@@ -300,7 +300,7 @@ private:
     {
         const double g = warpF1(f1);
 
-        // 4: CLASSIC (fixed non-linear 12-24 dB Minimoog-inspired ladder)
+        // 4: CLASSIC (fixed non-linear 12-24 dB Model D-inspired ladder)
         if (type == 4)
             return stepLadder4(x, g, r, true);
 

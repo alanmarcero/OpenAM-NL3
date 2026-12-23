@@ -12,7 +12,7 @@ namespace
 
 constexpr uint8_t SYX_START = 0xF0;
 constexpr uint8_t SYX_END = 0xF7;
-constexpr uint8_t VENDOR_CLAVIA = 0x33;
+constexpr uint8_t VENDOR_ID = 0x33;
 constexpr uint8_t MODEL_NL3 = 0x09;
 constexpr uint8_t TYPE_PROG_SLOT = 0x20;
 constexpr uint8_t TYPE_PROG_MEM = 0x21;
@@ -208,7 +208,7 @@ bool decodeSyxProgram(const uint8_t *data, size_t size, Program &out) noexcept
 {
     if (data == nullptr || size != SYX_PROGRAM_SIZE)
         return false;
-    if (data[0] != SYX_START || data[1] != VENDOR_CLAVIA || data[3] != MODEL_NL3 || data[260] != SYX_END)
+    if (data[0] != SYX_START || data[1] != VENDOR_ID || data[3] != MODEL_NL3 || data[260] != SYX_END)
         return false;
     if ((data[2] & 0x80U) != 0)
         return false;
@@ -403,7 +403,7 @@ void encodeSyxProgram(const Program &p, uint8_t out[SYX_PROGRAM_SIZE],
 {
     std::memset(out, 0, SYX_PROGRAM_SIZE);
     out[0] = SYX_START;
-    out[1] = VENDOR_CLAVIA;
+    out[1] = VENDOR_ID;
     out[2] = deviceId & 0x7FU;
     out[3] = MODEL_NL3;
     out[4] = (msgType == TYPE_PROG_SLOT) ? TYPE_PROG_SLOT : TYPE_PROG_MEM;

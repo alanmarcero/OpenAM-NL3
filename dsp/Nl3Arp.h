@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Nord Lead 3 Arpeggiator: Main Arp, Sliding-Window Sub-Arp (incl. Still), and Polymetric 16-Step Arp Mask.
+// Lead 3 Arpeggiator: Main Arp, Sliding-Window Sub-Arp (incl. Still), and Polymetric 16-Step Arp Mask.
 #pragma once
 #include "Nl3Program.h"
 #include "Nl3Tables.h"

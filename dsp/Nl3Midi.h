@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Copyright (C) 2026 Alan Marcero (OpenAM-NL3) */
-// Complete 95-CC Nord Lead 3 v1.20 MIDI controller mapping (Manual pp. 143-146).
+// Complete 95-CC Lead 3 v1.20 MIDI controller mapping (Manual pp. 143-146).
 #pragma once
 #include "Nl3Params.h"
 #include <cstdint>
