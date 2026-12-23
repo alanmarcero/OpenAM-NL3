@@ -61,7 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "OpenAM-NL3 $TAG" --notes "OpenAM-NL3 $TAG release artifacts"
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "OpenAM-NL3 $TAG" --notes "OpenAM-NL3 $TAG release artifacts"
 
   tests:
     runs-on: ubuntu-latest
