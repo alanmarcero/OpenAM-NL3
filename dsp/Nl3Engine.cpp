@@ -573,14 +573,20 @@ void Nl3Engine::noteOffChannel(int midiNote, int midiChannel1To16) noexcept
         noteOff(midiNote);
         return;
     }
-    // Release matching MPE channel voices directly if distinct from channel 0
+    // Skip noteOff only for a voice whose note another channel's same key replaced.
     bool matchedChannel = false;
     const bool honorSustain = (sustainDown_ && prog_.core[P_ACT_SPEDAL] != 0);
-    for (auto &v : pool_) {
-        if (v.isActive() && v.mpeChannel() == midiChannel1To16 && v.baseKey() == midiNote) {
-            v.releaseNote(honorSustain);
-            matchedChannel = true;
+    for (int vi = 0; vi < VOICE_POOL_SIZE; ++vi) {
+        auto &v = pool_[static_cast<size_t>(vi)];
+        if (!v.isActive() || v.mpeChannel() != midiChannel1To16 || v.baseKey() != midiNote)
+            continue;
+        const auto &owner = logical_[static_cast<size_t>(v.logicalId())];
+        if (owner.gateHeld && voiceOwnedBy(vi, v.logicalId(), owner.age)) {
+            noteOff(midiNote);
+            return;
         }
+        v.releaseNote(honorSustain);
+        matchedChannel = true;
     }
     if (!matchedChannel)
         noteOff(midiNote);
@@ -1034,6 +1040,7 @@ void Nl3Engine::retargetExpandedVoices(LogicalNote &ln, int newBaseKey, bool gli
                                * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
         pool_[static_cast<size_t>(slot.voiceIdx)].updateRetarget(
             newBaseKey, sounding, detuneCents, pan, voiceGain, glideActive, legato, prog_);
+        pool_[static_cast<size_t>(slot.voiceIdx)].setMpeChannel(currentNoteChannel_);
         markVoiceActive(slot.voiceIdx);
     }
 }

@@ -817,6 +817,45 @@ void testNoHangingNotes()
         }
         assertSilent(eng, "300-step multi-mode switching stress");
     }
+
+    // 11. Mono MPE notes released on their own channels
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 1;
+        p.core[nl3::P_AENV_REL] = 12;
+        eng.loadProgram(p, false);
+        eng.noteOnChannel(60, 100, 2);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOffChannel(60, 2);
+        eng.noteOnChannel(64, 100, 3);
+        eng.process(L.data(), R.data(), 512);
+        eng.noteOffChannel(64, 3);
+        assertSilent(eng, "Mono MPE note-offs on channels 2 and 3");
+        CHECK(eng.getTelemetry().heldNotesLo == 0, "MPE note-offs must clear the held keys");
+    }
+
+    // 12. A mono retarget moves the voice to the new note's MPE channel
+    {
+        nl3::Nl3Engine eng;
+        eng.prepare(SR);
+        nl3::Program p = nl3::Program::soundInit();
+        p.core[nl3::P_MONO_MODE] = 1;
+        eng.loadProgram(p, false);
+        eng.noteOnChannel(60, 100, 2);
+        eng.noteOnChannel(64, 100, 3);
+        eng.setMpeChannelBend(3, 7.0);
+        for (int b = 0; b < 8; ++b)
+            eng.process(L.data(), R.data(), 512);
+        std::vector<double> x;
+        for (int b = 0; b < 16; ++b) {
+            eng.process(L.data(), R.data(), 512);
+            x.insert(x.end(), L.begin(), L.end());
+        }
+        CHECK(computeDftMag(x, SR, 493.88) > 4.0 * computeDftMag(x, SR, 329.63),
+              "Channel 3 bend must move the retargeted voice from E4 to B4");
+    }
 }
 
 void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
