@@ -49,7 +49,7 @@ See [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) for gallery details.
 ## Presets, SysEx, and MIDI
 
 - Ships with 256 pre-loaded programs compiled into the binary: `Bank 1: NL3 rev3` (`presets/Alan_M_NL3_rev3.syx`, `1:001-1:128`) and `Bank 2: NL2 for NL3` (`presets/Alan_M_NL2_for_NL3.syx`, `2:001-2:128`).
-- Reads and writes bit-exact 261-byte native OS v1.20 `.syx` and `.mid` Program dumps (verified against 2,272 hardware dumps with 0 byte mismatches), plus `.oamnl3` plugin presets with sidecar `.syx` export, live SysEx receive, and `.syx`/`.mid`/`.zip` folder import.
+- Reads and writes bit-exact 261-byte native OS v1.20 `.syx` Program dumps and reads `.mid` Program dumps (verified against 2,272 hardware dumps with 0 byte mismatches), plus `.oamnl3` plugin presets with sidecar `.syx` export, live SysEx receive, and `.syx`/`.mid`/`.zip` folder import.
 - Implements all 95 hardware MIDI CCs from the OS v1.20 MIDI chart (including the 12-state `CC 44` filter type mapping), verified by `midi_tests`.
 
 ## Measured, documented, and estimated
