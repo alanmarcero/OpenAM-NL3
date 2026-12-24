@@ -201,6 +201,51 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
             proc.setParamFromUi(ids[i], saved[i]);
     }
 
+    // The A>B label fits its button in Verdana (the Windows default font), and the toolbar fits at 50% zoom
+    {
+        juce::Component *bar = nullptr;
+        for (auto *child : ed.getChildren())
+            if (dynamic_cast<suite::SuiteToolbar *>(child) != nullptr)
+                bar = child;
+        juce::TextButton *abCopy = nullptr;
+        if (bar != nullptr)
+            for (auto *child : bar->getChildren())
+                if (auto *b = dynamic_cast<juce::TextButton *>(child); b != nullptr && b->getTitle() == "Copy A/B")
+                    abCopy = b;
+        check(abCopy != nullptr, "Toolbar has a Copy A/B button");
+        if (bar != nullptr && abCopy != nullptr) {
+            // Count overlapping pairs and squeezed-out controls.
+            auto layoutFaults = [&]() {
+                int count = 0;
+                const auto kids = bar->getChildren();
+                for (int i = 0; i < kids.size(); ++i) {
+                    if (!kids[i]->isVisible())
+                        continue;
+                    if (kids[i]->getWidth() <= 0)
+                        ++count;
+                    for (int j = i + 1; j < kids.size(); ++j)
+                        if (kids[j]->isVisible() && kids[i]->getBounds().intersects(kids[j]->getBounds()))
+                            ++count;
+                }
+                return count;
+            };
+            const auto savedBounds = bar->getBounds();
+            const int faultsNow = layoutFaults();
+            bar->setSize(nl3ui::PANEL_W / 2, bar->getHeight());
+            const int faultsSmall = layoutFaults();
+            // Same font, indents and 0.7 minimum squash as LookAndFeel_V2::drawButtonText.
+            const float fontH = std::min(16.0f, static_cast<float>(abCopy->getHeight()) * 0.6f);
+            const int indent = std::min(juce::roundToInt(fontH * 0.6f), 2 + std::min(abCopy->getWidth(), abCopy->getHeight()) / 4);
+            const float need = juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions("Verdana", fontH, juce::Font::plain)), "A>B") * 0.7f;
+            const int room = abCopy->getWidth() - 2 * indent;
+            std::printf("    A>B label needs %.1f px of %d px (button %d x %d); toolbar layout faults: %d now, %d at 50%% zoom\n",
+                        static_cast<double>(need), room, abCopy->getWidth(), abCopy->getHeight(), faultsNow, faultsSmall);
+            check(need <= static_cast<float>(room) && faultsSmall <= faultsNow,
+                  "Toolbar: the A>B label fits in Verdana and the controls still fit at 50% zoom");
+            bar->setBounds(savedBounds);
+        }
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
