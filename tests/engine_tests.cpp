@@ -976,6 +976,32 @@ void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
         CHECK(filterDiff < 1e-5, "Square LFO to Filter 2 and Res depends on the block size: " + std::to_string(filterDiff));
     }
 
+    // A CC7 step from half to full volume at a block boundary ramps the gain
+    {
+        auto stepped = std::make_unique<nl3::Nl3Engine>();
+        auto held = std::make_unique<nl3::Nl3Engine>();
+        std::vector<float> sL(4096), sR(4096), hL(4096), hR(4096);
+        for (auto *e : {stepped.get(), held.get()}) {
+            e->prepare(48000.0);
+            e->loadProgram(nl3::Program::soundInit());
+            e->setCcVolume(0.5);
+            e->noteOn(60, 100);
+        }
+        for (int off = 0; off < 4096; off += 256) {
+            if (off == 2048)
+                stepped->setCcVolume(1.0);
+            stepped->process(sL.data() + off, sR.data() + off, 256);
+            held->process(hL.data() + off, hR.data() + off, 256);
+        }
+        double steppedSum = 0.0, heldSum = 0.0;
+        for (int i = 2048; i < 2056; ++i) {
+            steppedSum += std::abs(sL[static_cast<size_t>(i)]);
+            heldSum += std::abs(hL[static_cast<size_t>(i)]);
+        }
+        const double jump = steppedSum / std::max(heldSum, 1e-12);
+        CHECK(heldSum > 1e-4 && jump < 1.1, "CC7 step jumps the output gain by " + std::to_string(jump) + "x in 8 samples");
+    }
+
     std::printf("  256-patch sweep (44.1k + 96k): %d renders finite, maxPeak=%.4f (< 1.0)\n", totalTested, maxPeakAll);
 }
 

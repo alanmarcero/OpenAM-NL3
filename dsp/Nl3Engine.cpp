@@ -119,6 +119,7 @@ void Nl3Engine::prepare(double sampleRate) noexcept
 {
     sr_ = std::max(8000.0, sampleRate);
     invSr_ = 1.0 / sr_;
+    gainSmoothCoeff_ = 1.0 - std::exp(-1.0 / (0.005 * sr_));
     for (auto &v : pool_)
         v.prepare(sr_);
     arp_.prepare(sr_);
@@ -1309,6 +1310,10 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffse
     const double ccPanAng = (std::clamp(ccPan_, -1.0, 1.0) + 1.0) * (tables::PI * 0.25);
     const double panGainL = std::cos(ccPanAng) * 1.41421356;
     const double panGainR = std::sin(ccPanAng) * 1.41421356;
+    if (outGainL_ < 0.0) {
+        outGainL_ = slotGain * panGainL;
+        outGainR_ = slotGain * panGainR;
+    }
 
     const bool nl3UnisonOn = (prog_.core[P_NL3_UNISON] != 0);
     const int nl3Detune = prog_.core[P_NL3_UNISON_DETUNE];
@@ -1491,8 +1496,11 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffse
                 if (runEnsemble)
                     nl3Ensemble_.processSample(sumL[i], sumR[i], nl3Detune, busL, busR);
 
-                busL *= slotGain * panGainL;
-                busR *= slotGain * panGainR;
+                // Level and pan changes ramp in with a 5 ms time constant.
+                outGainL_ += (slotGain * panGainL - outGainL_) * gainSmoothCoeff_;
+                outGainR_ += (slotGain * panGainR - outGainR_) * gainSmoothCoeff_;
+                busL *= outGainL_;
+                busR *= outGainR_;
 
                 const float fL = safeLimit(busL);
                 const float fR = safeLimit(busR);
