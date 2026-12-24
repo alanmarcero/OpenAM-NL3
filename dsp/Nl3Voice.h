@@ -377,6 +377,8 @@ public:
             double lastEffF2 = -1.0;
             const bool needLfo1Wave = !lfo1Mono && (maxLfo1Amt > 0.0 || lfo1Dest == 11);
             const bool needLfo2Wave = !lfo2Mono && (lfo2AmtCached_ > 0.0);
+            // A modulation that returns to 0 writes the base value once more.
+            bool shape1Dirty = false, shape2Dirty = false, filt2Dirty = false, resDirty = false;
 
             for (int k = 0; k < step; ++k) {
                 const int sIdx = idx + k;
@@ -487,14 +489,16 @@ public:
                     oi.voiceNote = commonNote;
                 }
 
-                if (shape1Mod != 0.0) {
+                if (shape1Mod != 0.0 || shape1Dirty) {
+                    shape1Dirty = (shape1Mod != 0.0);
                     const double effS1 = std::clamp(morphCached_.slotVal[MS_OSC1_SHAPE] + shape1Mod, 0.0, 127.0);
                     if (ctx.s1Target == P_OSC1_SHAPE) oi.osc1Shape = effS1;
                     if (ctx.s1Target == P_OSC1_SYNC_TUNE) oi.osc1SyncTune = effS1;
                     if (ctx.s1Target == P_OSC1_NOISE_SEED) oi.osc1NoiseSeed = effS1;
                     if (ctx.s1Target == P_OSC1_FM_AMT) oi.osc1FmAmt = effS1;
                 }
-                if (shape2Mod != 0.0) {
+                if (shape2Mod != 0.0 || shape2Dirty) {
+                    shape2Dirty = (shape2Mod != 0.0);
                     const double effS2 = std::clamp(morphCached_.slotVal[MS_OSC2_SHAPE] + shape2Mod, 0.0, 127.0);
                     if (ctx.s2Target == P_OSC2_SHAPE) oi.osc2Shape = effS2;
                     if (ctx.s2Target == P_OSC2_SYNC_TUNE) oi.osc2SyncTune = effS2;
@@ -527,7 +531,8 @@ public:
                         lastEffF1 = effF1;
                         curBaseF1Hz = tables::filterCutoffHz(effF1);
                     }
-                    if (f2EnvOn || filt2Mod != 0.0 || filtSlewing) {
+                    if (f2EnvOn || filt2Mod != 0.0 || filt2Dirty || filtSlewing) {
+                        filt2Dirty = (filt2Mod != 0.0);
                         const double effF2 = std::clamp(filt2Smooth_ + (f2EnvOn ? fEnvContrib : 0.0) + filt2Mod, 0.0, 127.0);
                         fi.freq2Param = effF2;
                         if (effF2 != lastEffF2) {
@@ -536,8 +541,10 @@ public:
                         }
                     }
                 }
-                if (resOffset != 0.0)
+                if (resOffset != 0.0 || resDirty) {
+                    resDirty = (resOffset != 0.0);
                     fi.res01 = std::clamp(morphCached_.slotVal[MS_FILT_RES] + resOffset, 0.0, 127.0) / 127.0;
+                }
 
                 // 4. Audio Core (1x or HQ 2x oversampling)
                 double voiceAudio = 0.0;
