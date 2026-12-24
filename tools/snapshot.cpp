@@ -170,6 +170,37 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
             switches[i]->setValueNotifyingHost(saved[i]);
     }
 
+    // The Osc 2 pitch LED shows both Dual Sine pitches and KBT Off kHz with two decimals (manual pp. 68-69)
+    {
+        const int ids[7] = {nl3::P_OSC2_WAVE, nl3::P_OSC2_PARTIAL, nl3::P_OSC2_CARRIER_PITCH, nl3::P_OSC2_MOD_PITCH,
+                            nl3::P_OSC2_KBT_OFF, nl3::P_OSC2_COARSE, nl3::P_OSC2_FINE};
+        int saved[7];
+        for (int i = 0; i < 7; ++i)
+            saved[i] = proc.getEffectiveParamValue(ids[i]);
+        auto pitchLed = [&](int partial, int carrier, int mod, int kbtOff, int coarse) {
+            proc.setParamFromUi(nl3::P_OSC2_WAVE, 5);
+            proc.setParamFromUi(nl3::P_OSC2_PARTIAL, partial);
+            proc.setParamFromUi(nl3::P_OSC2_CARRIER_PITCH, carrier);
+            proc.setParamFromUi(nl3::P_OSC2_MOD_PITCH, mod);
+            proc.setParamFromUi(nl3::P_OSC2_KBT_OFF, kbtOff);
+            proc.setParamFromUi(nl3::P_OSC2_COARSE, coarse);
+            proc.setParamFromUi(nl3::P_OSC2_FINE, 64);
+            juce::String s;
+            ed.formatPitch7Seg(s);
+            return s;
+        };
+        const auto semi = pitchLed(0, 12, 0, 0, 64);
+        const auto subPartial = pitchLed(1, 13, 23, 0, 64);
+        const auto halfPartial = pitchLed(1, 13, 26, 0, 64);
+        const auto kbt = pitchLed(0, 12, 0, 1, 84);
+        std::printf("    pitch LED: semitone '%s', partial -2 '%s', partial 1.5 '%s', KBT Off C6 '%s'\n", semi.toRawUTF8(),
+                    subPartial.toRawUTF8(), halfPartial.toRawUTF8(), kbt.toRawUTF8());
+        check(semi == "0.-19" && subPartial == "1.-2" && halfPartial == "1.1." && kbt == "1.05",
+              "Osc 2 pitch LED must read 0.-19, 1.-2, 1.1. and 1.05");
+        for (int i = 0; i < 7; ++i)
+            proc.setParamFromUi(ids[i], saved[i]);
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");

@@ -48,6 +48,7 @@ public:
     void setBrowserOverlayVisible(bool visible);
     void setSettingsOverlayVisible(bool visible);
     juce::Point<float> panelPtToEditorPt(juce::Point<float> panelPx) const noexcept;
+    void formatPitch7Seg(juce::String &out) const;
     int topChromeHeight() const noexcept { return suite::SuiteToolbar::kBarHeight; }
     int bottomChromeHeight() const noexcept { return hoverBarEnabled_ ? suite::HoverInfoBar::kBarHeight : 0; }
     int totalHeightForScale(float scale) const noexcept;
@@ -132,7 +133,6 @@ private:
     void showTransientLcd(const juce::String &l1, const juce::String &l2);
     void showPitchStickLcd(float bend);
     void showModWheelLcd(float norm01);
-    void formatPitch7Seg(juce::String &out) const;
     void computeLcdLines(juce::String &l1, juce::String &l2) const;
 
     OpenAmNl3Processor &proc_;
