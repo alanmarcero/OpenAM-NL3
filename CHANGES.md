@@ -6,7 +6,7 @@ All notable changes to **OpenAM-NL3** are documented in this file.
 
 - Changing the MIDI channel filter, MPE, scale lock or pedal polarity while a key is held no longer leaves the note stuck.
 - An MPE note-off on the note's own channel ends the note in mono too, and voices moved to a new channel follow that channel's bends.
-- When a modulation of the shape, filter 2 or resonance returns to 0, the base value comes back at once, so renders no longer change with the host block size.
+- When a modulation of the shape, filter 2 or resonance returns to 0, the base value comes back at once instead of up to 15 samples later.
 - The DIST low-pass keeps the same level at every sample rate (program 0 was 2.0 dB quieter at 192 kHz).
 - The vibrato rate follows the OS v1.20 table.
 - The LFO rate shows a period and the envelope sustain shows dB, as the panel does. Switch parameters show their mode names in hosts.
