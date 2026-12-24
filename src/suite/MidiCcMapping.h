@@ -565,7 +565,7 @@ public:
         menu.addItem(4, "Copy Value");
         menu.addItem(5, "Paste Value", hasCopiedNorm_);
 
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
             [this, parameterId = std::move(id), values = std::move(vals),
              safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
                 if (safe == nullptr || selection == 0)
@@ -610,7 +610,7 @@ public:
         menu.addSubMenu("Lock Param", lockSub);
         menu.addSubMenu("CC Assignment", ccSub);
         menu.addSubMenu("Value", valSub);
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
             [this, paramIds = std::move(ids), values = std::move(valueItems),
              safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
                 if (safe == nullptr || selection <= 0)
