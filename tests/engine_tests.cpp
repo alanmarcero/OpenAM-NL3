@@ -930,6 +930,52 @@ void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
         CHECK(maxDiff < 1e-5, "Block-size 64 vs 512 mismatch: " + std::to_string(maxDiff));
     }
 
+    // A Square LFO back at 0 must restore the base value at once, so 8-sample blocks match 512-sample blocks
+    {
+        auto blockGridDiff = [](const nl3::Program &p) {
+            auto e8 = std::make_unique<nl3::Nl3Engine>();
+            auto e512 = std::make_unique<nl3::Nl3Engine>();
+            e8->prepare(48000.0);
+            e512->prepare(48000.0);
+            e8->loadProgram(p);
+            e512->loadProgram(p);
+            e8->noteOn(60, 100);
+            e512->noteOn(60, 100);
+            std::vector<float> L8(4096), R8(4096), L512(4096), R512(4096);
+            for (int off = 0; off < 4096; off += 8)
+                e8->process(L8.data() + off, R8.data() + off, 8);
+            for (int off = 0; off < 4096; off += 512)
+                e512->process(L512.data() + off, R512.data() + off, 512);
+            double maxDiff = 0.0;
+            for (size_t i = 0; i < L8.size(); ++i)
+                maxDiff = std::max({maxDiff, std::abs(static_cast<double>(L8[i]) - L512[i]),
+                                    std::abs(static_cast<double>(R8[i]) - R512[i])});
+            return maxDiff;
+        };
+        nl3::Program shapes = nl3::Program::soundInit();
+        shapes.core[nl3::P_OSC1_WAVE] = 1;
+        shapes.core[nl3::P_LFO1_WAVE] = 2;
+        shapes.core[nl3::P_LFO1_RATE] = 120;
+        shapes.core[nl3::P_LFO1_DEST] = 8;
+        shapes.core[nl3::P_LFO1_AMT] = 100;
+        const double shapeDiff = blockGridDiff(shapes);
+        CHECK(shapeDiff < 1e-5, "Square LFO to Shape1+2 depends on the block size: " + std::to_string(shapeDiff));
+
+        nl3::Program filter2 = nl3::Program::soundInit();
+        filter2.core[nl3::P_FILT_MODE] = 1;
+        filter2.core[nl3::P_FILT_FREQ1] = 64;
+        filter2.core[nl3::P_LFO1_WAVE] = 2;
+        filter2.core[nl3::P_LFO1_RATE] = 120;
+        filter2.core[nl3::P_LFO1_DEST] = 4;
+        filter2.core[nl3::P_LFO1_AMT] = 100;
+        filter2.core[nl3::P_LFO2_WAVE] = 2;
+        filter2.core[nl3::P_LFO2_RATE] = 117;
+        filter2.core[nl3::P_LFO2_DEST] = 10;
+        filter2.core[nl3::P_LFO2_AMT] = 100;
+        const double filterDiff = blockGridDiff(filter2);
+        CHECK(filterDiff < 1e-5, "Square LFO to Filter 2 and Res depends on the block size: " + std::to_string(filterDiff));
+    }
+
     std::printf("  256-patch sweep (44.1k + 96k): %d renders finite, maxPeak=%.4f (< 1.0)\n", totalTested, maxPeakAll);
 }
 
