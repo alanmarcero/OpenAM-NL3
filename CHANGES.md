@@ -2,6 +2,28 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## [0.3.3] - 2026-12-24
+
+- Changing the MIDI channel filter, MPE, scale lock or pedal polarity while a key is held no longer leaves the note stuck.
+- An MPE note-off on the note's own channel ends the note in mono too, and voices moved to a new channel follow that channel's bends.
+- When a modulation of the shape, filter 2 or resonance returns to 0, the base value comes back at once, so renders no longer change with the host block size.
+- The DIST low-pass keeps the same level at every sample rate (program 0 was 2.0 dB quieter at 192 kHz).
+- The vibrato rate follows the OS v1.20 table.
+- The LFO rate shows a period and the envelope sustain shows dB, as the panel does. Switch parameters show their mode names in hosts.
+- The Osc 2 pitch LED shows both Dual Sine pitches and the KBT Off value in kHz.
+- Shift+RUN opens the Arp edit view.
+- Knob and button menus open at the clicked control.
+- Master volume and CC 7 and CC 10 changes ramp over 5 ms.
+- The plugin has one stereo output. The three slot outputs were always silent, because the instrument has one slot, and AU hosts no longer offer the 4x stereo layout.
+- The plugin reports a 135 s tail, which covers the longest finite release and the Post-FX ring, so offline bounces keep the whole tail.
+- The SoftClip limiter passes audio below 0.70 of its ceiling unchanged, and the LIM button stays lit only while the limiter is on.
+- Switch parameters restore as fully on or off when a session loads.
+- Scala files whose description line is empty load.
+- Extended Settings no longer shows controls that the engine does not read.
+- Standalone crash recovery checks the settings file the app writes, and validators and test hosts no longer write the last-session file.
+- The Copy A/B button is wide enough for its "A>B" label in the Windows font.
+- The README gives the right window sizes, documents the keyboard, says that .mid program dumps are import only, gives the right Sub-Arp range and manual pages, and names the CLAP format; the Guide names the file types the window accepts.
+
 ## [0.3.2] - 2026-12-23
 
 ### Added
