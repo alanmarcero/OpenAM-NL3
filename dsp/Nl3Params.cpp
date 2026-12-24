@@ -397,14 +397,8 @@ std::string formatParamValue(int id, int val, const Program *prog)
     case P_OSC2_NOISE_FREQ:
         return fmtHz(tables::filterCutoffHz(val));
     case P_LFO1_RATE:
-    case P_LFO2_RATE: {
-        const double hz = tables::lfoRateHz(val);
-        if (hz < 1.0) {
-            std::snprintf(buf, sizeof(buf), "%.2fs", 1.0 / hz);
-            return buf;
-        }
-        return fmtHz(hz);
-    }
+    case P_LFO2_RATE:
+        return fmtTime(1.0 / tables::lfoRateHz(val), false, val);
     case P_LFO1_SYNC_DIV:
     case P_LFO2_SYNC_DIV:
         return tables::LFO_SYNC_LABELS[tables::lfoSyncBin(val)];
