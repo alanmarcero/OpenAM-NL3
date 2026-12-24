@@ -31,6 +31,7 @@ public:
         sr_ = std::max(8000.0, sampleRate);
         invSr_ = 1.0 / sr_;
         maxFreq_ = std::min(20000.0, sr_ * 0.45);
+        distSatEvery_ = std::max(1, static_cast<int>(std::lround(sr_ / 96000.0)));
         cachedF1_ = -1.0;
         cachedF2_ = -1.0;
         cachedLadG_ = -1.0;
@@ -73,11 +74,13 @@ private:
         double a1 = 1.0;
         double a2 = 0.0;
         double a3 = 0.0;
+        int satCount = 0;
 
         void reset() noexcept
         {
             ic1 = 0.0;
             ic2 = 0.0;
+            satCount = 0;
         }
 
         void prepareCoeffs(double g, double k) noexcept
@@ -106,7 +109,7 @@ private:
         }
 
         // Nonlinear 12 dB LP with in-loop overdrive for DIST LP (Manual p. 89)
-        double stepDistLp(double x, double g, double k, double dist01) noexcept
+        double stepDistLp(double x, double g, double k, double dist01, int satEvery) noexcept
         {
             const double drive = 1.0 + 9.0 * dist01 * dist01;
             const double drivenIn = (dist01 > 0.001) ? (tables::fastTanh(x * drive) / tables::fastTanh(drive)) : x;
@@ -117,8 +120,14 @@ private:
             // In-loop nonlinearity produces overtones above cutoff as shown on Manual p. 89
             const double satDrive = 1.0 + 4.5 * dist01;
             const double invSat = 1.0 / satDrive;
-            ic1 = tables::fastTanh((2.0 * v1 - ic1) * satDrive) * invSat;
-            ic2 = tables::fastTanh((2.0 * v2 - ic2) * satDrive) * invSat;
+            ic1 = 2.0 * v1 - ic1;
+            ic2 = 2.0 * v2 - ic2;
+            // Clip the states at about 96 kHz, so the level does not change with the sample rate.
+            if (++satCount >= satEvery) {
+                satCount = 0;
+                ic1 = tables::fastTanh(ic1 * satDrive) * invSat;
+                ic2 = tables::fastTanh(ic2 * satDrive) * invSat;
+            }
             const double postBoost = 1.0 + 0.55 * dist01;
             return tables::fastTanh(v2 * postBoost * (1.0 + 1.5 * dist01)) / tables::fastTanh(1.0 + 1.5 * dist01);
         }
@@ -306,7 +315,7 @@ private:
 
         // 5: DIST LP (fixed 12 dB LP with in-loop overdrive)
         if (type == 5)
-            return svf1_.stepDistLp(x, g, svfDamping(r), dist01);
+            return svf1_.stepDistLp(x, g, svfDamping(r), dist01, distSatEvery_);
 
         // 3: BR (fixed 12+12 dB Notch)
         if (type == 3) {
@@ -440,6 +449,7 @@ private:
     double sr_ = 44100.0;
     double invSr_ = 1.0 / 44100.0;
     double maxFreq_ = 20000.0;
+    int distSatEvery_ = 1;
     double cachedF1_ = -1.0;
     double cachedG1_ = 0.0;
     double cachedF2_ = -1.0;

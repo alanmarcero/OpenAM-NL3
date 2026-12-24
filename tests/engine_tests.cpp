@@ -1015,6 +1015,37 @@ void testAll256AlanPatchesAndBlockSize(const fs::path &presetsDir)
         CHECK(heldSum > 1e-4 && jump < 1.1, "CC7 step jumps the output gain by " + std::to_string(jump) + "x in 8 samples");
     }
 
+    // Program 1:001 (DIST LP) plays at the same level at 44.1, 48, 96 and 192 kHz
+    {
+        std::vector<uint8_t> bytes;
+        std::vector<nl3::BankEntry> entries;
+        CHECK(readFileBytes(banks[0], bytes) && nl3::loadSyxOrMidBank(bytes.data(), bytes.size(), entries) && !entries.empty(),
+              "Load bank 1 failed");
+        double lo = 1e9, hi = -1e9;
+        std::string levels;
+        for (const double sr : {44100.0, 48000.0, 96000.0, 192000.0}) {
+            auto e = std::make_unique<nl3::Nl3Engine>();
+            e->prepare(sr);
+            e->loadProgram(entries.front().program);
+            for (const int note : {48, 60, 64})
+                e->noteOn(note, 100);
+            const int n = static_cast<int>(sr);
+            std::vector<float> L(static_cast<size_t>(n)), R(static_cast<size_t>(n));
+            for (int off = 0; off < n; off += 256)
+                e->process(L.data() + off, R.data() + off, std::min(256, n - off));
+            double sum = 0.0;
+            for (int i = n / 4; i < n; ++i)
+                sum += 0.5 * (static_cast<double>(L[static_cast<size_t>(i)]) * L[static_cast<size_t>(i)]
+                              + static_cast<double>(R[static_cast<size_t>(i)]) * R[static_cast<size_t>(i)]);
+            const double db = 10.0 * std::log10(sum / (n - n / 4) + 1e-30);
+            lo = std::min(lo, db);
+            hi = std::max(hi, db);
+            levels += " " + std::to_string(db);
+        }
+        std::printf("  Program 1:001 level at 44.1/48/96/192 kHz (dB):%s\n", levels.c_str());
+        CHECK(hi - lo < 0.3, "Program 1:001 level depends on the sample rate (44.1/48/96/192 kHz dB):" + levels);
+    }
+
     std::printf("  256-patch sweep (44.1k + 96k): %d renders finite, maxPeak=%.4f (< 1.0)\n", totalTested, maxPeakAll);
 }
 
