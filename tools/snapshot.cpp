@@ -109,6 +109,22 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         }
     }
 
+    // Switch parameters show and parse their mode names in hosts
+    {
+        auto switchText = [&](const char *pid, float v) {
+            auto *p = proc.apvts.getParameter(pid);
+            return p != nullptr ? p->getText(v, 32) : juce::String();
+        };
+        check(switchText("filt_mode", 0.0f) == "Single" && switchText("filt_mode", 1.0f) == "Multi"
+                  && switchText("menv_mode", 0.0f) == "A/D" && switchText("menv_mode", 1.0f) == "A/R"
+                  && switchText("clock_source", 0.0f) == "Host Sync" && switchText("quality", 1.0f) == "HQ 2x"
+                  && switchText("aenv_exp_atk", 1.0f) == "Exp",
+              "Switch parameters must show their mode names, not Off/On: filt_mode 1 = " + switchText("filt_mode", 1.0f));
+        auto *filtMode = proc.apvts.getParameter("filt_mode");
+        check(filtMode != nullptr && filtMode->getValueForText("Multi") == 1.0f && filtMode->getValueForText("Single") == 0.0f,
+              "Switch parameters must parse their mode names");
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
