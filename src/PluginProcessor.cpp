@@ -1478,6 +1478,10 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
             : state.hasProperty("windowScale");
 
         apvts.replaceState(state);
+        // replaceState does not reset a bool that holds a raw value such as 0.6. Set it to the restored 0 or 1.
+        for (auto *param : getParameters())
+            if (auto *b = dynamic_cast<juce::AudioParameterBool *>(param))
+                param->setValue(b->convertTo0to1(apvts.getRawParameterValue(b->getParameterID())->load()));
         if (prevLock && masterVolParam != nullptr)
             masterVolParam->setValueNotifyingHost(prevMasterVolNorm);
         for (auto &ov : hwCcOverride_)
