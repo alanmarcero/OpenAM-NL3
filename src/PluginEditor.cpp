@@ -297,7 +297,7 @@ void OpenAmNl3Editor::buildControlDefs()
         {{42.6f,  54.0f}, BS::CompactH,  ACT_OCT_DOWN,      nl3::P_OCTAVE_SHIFT, "-", "Octave Shift Down"},
         {{50.8f,  54.0f}, BS::CompactH,  ACT_OCT_UP,        nl3::P_OCTAVE_SHIFT, "+", "Octave Shift Up (Shift+hold: Note Trig C4 audition)"},
         {{65.6f,  55.5f}, BS::CharcoalH, ACT_VIB_SRC,       nl3::P_VIB_SOURCE,   "", "Global Vibrato Source (Off / Wheel / A.Touch; Shift: Edit)"},
-        {{84.8f,  55.5f}, BS::CharcoalH, ACT_ARP_RUN,       nl3::P_ARP_RUN,      "", "Arpeggiator Run (Shift: Clock Sync toggle)"},
+        {{84.8f,  55.5f}, BS::CharcoalH, ACT_ARP_RUN,       nl3::P_ARP_RUN,      "", "Arpeggiator Run (Shift: Arp Edit)"},
         {{104.0f, 36.0f}, BS::CharcoalH, ACT_CHORD_MEM,     nl3::P_CHORD_MEM,    "", "Chord Memory On/Off (Hold: Learn Chord; Shift+click: Stack Learn)"},
         {{104.0f, 55.5f}, BS::CharcoalH, ACT_KB_HOLD,       nl3::P_KB_HOLD,      "", "Keyboard / Arp Hold latch (Shift+click: Panic)"},
         {{123.2f, 55.5f}, BS::CharcoalH, ACT_GLIDE_MODE,    nl3::P_GLIDE_MODE,   "", "Glide Mode (Off / On / Auto)"},
@@ -2100,7 +2100,7 @@ void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
         cycleParam(nl3::P_VIB_SOURCE, 2);
         return;
     case ACT_ARP_RUN:
-        if (shiftHeld) { cycleParam(nl3::P_ARP_SYNC, 1); return; }
+        if (shiftHeld) { setActivePage(1); setEditTab(2); return; }
         cycleParam(nl3::P_ARP_RUN, 1);
         return;
     case ACT_CHORD_MEM:
