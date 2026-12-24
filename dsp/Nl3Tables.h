@@ -175,8 +175,8 @@ inline int arpSyncBin(int raw) noexcept { return (std::clamp(raw, 0, 127) * 10) 
 // Free-running Arpeggio rate: 30 to 240 BPM across 0..127.
 inline double arpFreeBpm(int raw) noexcept { return 30.0 + (std::clamp(raw, 0, 127) / 127.0) * 210.0; }
 
-// Global Vibrato rate: 4.00 to 8.00 Hz across 0..127 (v=64 -> 6.00 Hz).
-inline double vibratoRateHz(int raw) noexcept { return 4.0 + (std::clamp(raw, 0, 127) / 128.0) * 4.0; }
+// Global Vibrato rate, OS v1.20 table: 4 + 4 * v / 127 Hz (v=64 -> 6.02 Hz, v=127 -> 8.00 Hz).
+inline double vibratoRateHz(int raw) noexcept { return 4.0 + (std::clamp(raw, 0, 127) / 127.0) * 4.0; }
 
 // Envelope time curve: exact OS v1.20 degree-8 shifted power law from 0.5 ms (v=0) to 45 s (v=127).
 inline double envTimeSeconds(double v) noexcept
