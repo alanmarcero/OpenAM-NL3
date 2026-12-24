@@ -145,6 +145,31 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         ed.setEditTab(0);
     }
 
+    // A restored state leaves every switch parameter at exactly the saved 0 or 1
+    {
+        std::vector<juce::AudioProcessorParameter *> switches;
+        for (auto *p : proc.getParameters())
+            if (dynamic_cast<juce::AudioParameterBool *>(p) != nullptr)
+                switches.push_back(p);
+        std::vector<float> saved;
+        for (auto *p : switches) {
+            saved.push_back(p->getValue());
+            p->setValueNotifyingHost(1.0f);
+        }
+        juce::MemoryBlock switchState;
+        proc.getStateInformation(switchState);
+        for (auto *p : switches)
+            p->setValue(0.6f);
+        proc.setStateInformation(switchState.getData(), static_cast<int>(switchState.getSize()));
+        int stuck = 0;
+        for (auto *p : switches)
+            stuck += p->getValue() != 1.0f ? 1 : 0;
+        check(stuck == 0, juce::String(stuck) + " of " + juce::String(static_cast<int>(switches.size()))
+                              + " switch parameters keep a raw value after a state restore");
+        for (size_t i = 0; i < switches.size(); ++i)
+            switches[i]->setValueNotifyingHost(saved[i]);
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
