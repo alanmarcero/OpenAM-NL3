@@ -88,10 +88,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl3Processor::createPa
 
 OpenAmNl3Processor::OpenAmNl3Processor()
     : AudioProcessor(BusesProperties()
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Slot B", juce::AudioChannelSet::stereo(), false)
-                         .withOutput("Slot C", juce::AudioChannelSet::stereo(), false)
-                         .withOutput("Slot D", juce::AudioChannelSet::stereo(), false)),
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "OpenAMNL3State", createParameterLayout()),
       midiCc(apvts)
 {
@@ -296,14 +293,7 @@ void OpenAmNl3Processor::reset()
 
 bool OpenAmNl3Processor::isBusesLayoutSupported(const BusesLayout &layouts) const
 {
-    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
-        return false;
-    for (int b = 1; b < layouts.outputBuses.size(); ++b) {
-        const auto &cs = layouts.outputBuses[b];
-        if (!cs.isDisabled() && cs != juce::AudioChannelSet::stereo())
-            return false;
-    }
-    return true;
+    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
 void OpenAmNl3Processor::pushCommand(const AudioCommand &cmd) noexcept
@@ -695,10 +685,6 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
         const float *chPtrs[2] = {outL, outR};
         standaloneBridge.tapAudioBlock(chPtrs, (buffer.getNumChannels() > 1) ? 2 : 1, numSamples);
     }
-
-    // Clear extra channels (Slot B/C/D aux buses if enabled)
-    for (int ch = 2; ch < buffer.getNumChannels(); ++ch)
-        buffer.clear(ch, 0, numSamples);
 
     // 5. Publish telemetry atomics (NO MessageManager::callAsync on the audio thread!)
     const auto tel = engine_.getTelemetry();
