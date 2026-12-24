@@ -45,6 +45,31 @@ void savePng(juce::Component &comp, float pixelScale, const juce::File &outFile)
 
 void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, const juce::File &tmpRoot)
 {
+    // Extended Settings shows no control for a field the engine never reads, on any tab
+    {
+        const juce::StringArray unreadRows{"HW Safety Buffer:", "Turbo MIDI (vs Authentic 31.25 kbps UART)",
+                                           "CPU Multicore Processing", "OpenGL UI Acceleration (restart editor)",
+                                           "Authentic Hardware DAC Character"};
+        int unreadShown = 0;
+        std::function<void(juce::Component &)> countUnread = [&](juce::Component &c) {
+            if (auto *b = dynamic_cast<juce::Button *>(&c); b != nullptr && unreadRows.contains(b->getButtonText()))
+                ++unreadShown;
+            if (auto *l = dynamic_cast<juce::Label *>(&c); l != nullptr && unreadRows.contains(l->getText()))
+                ++unreadShown;
+            if (auto *tabs = dynamic_cast<juce::TabbedComponent *>(&c)) {
+                for (int i = 0; i < tabs->getNumTabs(); ++i)
+                    countUnread(*tabs->getTabContentComponent(i));
+                return;
+            }
+            for (auto *child : c.getChildren())
+                countUnread(*child);
+        };
+        ed.setSettingsOverlayVisible(true);
+        countUnread(ed);
+        ed.setSettingsOverlayVisible(false);
+        check(unreadShown == 0, "Extended Settings shows " + juce::String(unreadShown) + " controls the engine never reads");
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");

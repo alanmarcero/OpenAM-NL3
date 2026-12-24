@@ -39,6 +39,15 @@ struct HardwareRomInfo
 //        User Library, Save Defaults, HW ROM SHA-256/CRC32 & NVRAM Manager)
 // Tab 4: Post-FX Rack (Enable, Drive, 3-Band EQ, Chorus, Tempo Delay, Reverb, Stereo Width)
 // Tab 5: Quick-Start & Shortcuts Guide
+struct ExtendedSettingsCapabilities
+{
+    bool showSafetyBuffer = true;
+    bool showTurboMidi = true;
+    bool showMulticore = true;
+    bool showOpenGl = true;
+    bool showAuthenticDac = true;
+};
+
 class ExtendedSettingsDialog final : public juce::Component
 {
 public:
@@ -60,13 +69,15 @@ public:
                            const MtsEspClient *mts,
                            const HardwareRomInfo &hwInfo,
                            Callbacks cb,
-                           const juce::String &pluginName = "OpenAM")
+                           const juce::String &pluginName = "OpenAM",
+                           ExtendedSettingsCapabilities caps = {})
         : settings_(std::move(initial)),
           midiCc_(midiCc),
           mts_(mts),
           hwInfo_(hwInfo),
           cb_(std::move(cb)),
-          pluginName_(pluginName)
+          pluginName_(pluginName),
+          caps_(caps)
     {
         setTitle("Extended Settings");
         setDescription("Audio, Low-Latency, MIDI, MPE, Macros, Microtuning, Voice, Interface, Post-FX, and ROM Settings");
@@ -161,17 +172,25 @@ private:
                  [this](int idx) { settings_.rt.offlineQuality = idx; emitChange(); });
         addCombo("Safety Limiter:", {"Off", "Soft Clip (0 smp)", "Brickwall (0 smp)", "Lookahead (64 smp)"},
                  settings_.rt.limiterMode, [this](int idx) { settings_.rt.limiterMode = idx; emitChange(); });
-        addCombo("HW Safety Buffer:", {"0 Blocks (Min Latency)", "1 Block", "2 Blocks"},
-                 settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); });
-        addToggle("Turbo MIDI (vs Authentic 31.25 kbps UART)", settings_.rt.turboMidi, [this](bool v) {
-            settings_.rt.turboMidi = v; emitChange();
-        });
-        addToggle("CPU Multicore Processing", settings_.rt.multicoreEnabled, [this](bool v) {
-            settings_.rt.multicoreEnabled = v; emitChange();
-        });
-        addToggle("OpenGL UI Acceleration (restart editor)", settings_.useOpenGl, [this](bool v) {
-            settings_.useOpenGl = v; emitChange();
-        });
+        if (caps_.showSafetyBuffer) {
+            addCombo("HW Safety Buffer:", {"0 Blocks (Min Latency)", "1 Block", "2 Blocks"},
+                     settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); });
+        }
+        if (caps_.showTurboMidi) {
+            addToggle("Turbo MIDI (vs Authentic 31.25 kbps UART)", settings_.rt.turboMidi, [this](bool v) {
+                settings_.rt.turboMidi = v; emitChange();
+            });
+        }
+        if (caps_.showMulticore) {
+            addToggle("CPU Multicore Processing", settings_.rt.multicoreEnabled, [this](bool v) {
+                settings_.rt.multicoreEnabled = v; emitChange();
+            });
+        }
+        if (caps_.showOpenGl) {
+            addToggle("OpenGL UI Acceleration (restart editor)", settings_.useOpenGl, [this](bool v) {
+                settings_.useOpenGl = v; emitChange();
+            });
+        }
 
         // Standalone embedded Audio/MIDI setup & quick buffer presets
         auto &bridge = StandaloneAudioBridge::instance();
@@ -424,11 +443,13 @@ private:
                                  "Pentatonic", "Minor Pent", "Harmonic Min", "Whole Tone", "Blues"},
                  settings_.rt.scaleLockType, [this](int idx) { settings_.rt.scaleLockType = idx; emitChange(); });
 
-        auto *dacBtn = new juce::ToggleButton("Authentic Hardware DAC Character");
-        dacBtn->setToggleState(settings_.rt.authenticDac, juce::dontSendNotification);
-        dacBtn->setBounds(12, y, 260, 22);
-        dacBtn->onClick = [this, dacBtn]() { settings_.rt.authenticDac = dacBtn->getToggleState(); emitChange(); };
-        page->addAndMakeVisible(dacBtn);
+        if (caps_.showAuthenticDac) {
+            auto *dacBtn = new juce::ToggleButton("Authentic Hardware DAC Character");
+            dacBtn->setToggleState(settings_.rt.authenticDac, juce::dontSendNotification);
+            dacBtn->setBounds(12, y, 260, 22);
+            dacBtn->onClick = [this, dacBtn]() { settings_.rt.authenticDac = dacBtn->getToggleState(); emitChange(); };
+            page->addAndMakeVisible(dacBtn);
+        }
 
         // Right column: Scala / TUN / MTS-ESP
         const int rx = 400;
@@ -650,6 +671,7 @@ private:
     HardwareRomInfo hwInfo_;
     Callbacks cb_;
     juce::String pluginName_;
+    ExtendedSettingsCapabilities caps_;
     ToolbarTheme theme_;
 
     juce::TextButton closeBtn_;
