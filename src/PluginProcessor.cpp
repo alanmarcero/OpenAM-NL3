@@ -37,8 +37,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl3Processor::createPa
 
         std::unique_ptr<juce::RangedAudioParameter> param;
         if (id < nl3::N_CORE_PARAMS && info.isBool) {
+            auto attrs = juce::AudioParameterBoolAttributes()
+                .withStringFromValueFunction([id](bool v, int) {
+                    return juce::String(nl3::formatParamValue(id, v ? 1 : 0, nullptr));
+                })
+                .withValueFromStringFunction([id](const juce::String &text) {
+                    return text.trim().equalsIgnoreCase(juce::String(nl3::formatParamValue(id, 1, nullptr)))
+                        || text.getIntValue() != 0;
+                });
             param = std::make_unique<juce::AudioParameterBool>(
-                juce::ParameterID{pid, 1}, pname, info.defVal != 0);
+                juce::ParameterID{pid, 1}, pname, info.defVal != 0, attrs);
         } else {
             auto attrs = juce::AudioParameterIntAttributes()
                 .withStringFromValueFunction([id](int v, int) {
