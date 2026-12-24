@@ -534,6 +534,13 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         const std::string scl = "! 12-tet test\nTest 12\n12\n100.0\n200.0\n300.0\n400.0\n500.0\n600.0\n700.0\n800.0\n900.0\n1000.0\n1100.0\n2/1\n";
         check(tt.loadSclText(scl), "Scala .scl parser succeeds");
         check(std::abs(tt.noteToHz(69, &proc.mtsClient()) - 440.0) < 0.05, "Scala A4=440Hz & MTS-ESP fallback");
+        // A Scala file without a description has an empty description line
+        suite::TuningTable noDesc;
+        const std::string sclNoDesc = "! t.scl\n!\n\n 12\n!\n 100.0\n 200.0\n 300.0\n 400.0\n 500.0\n 600.0\n"
+                                      " 700.0\n 800.0\n 900.0\n 1000.0\n 1100.0\n 1200.0\n";
+        check(noDesc.loadSclText(sclNoDesc)
+                  && std::abs(noDesc.noteToHz(72, &proc.mtsClient()) / noDesc.noteToHz(60, &proc.mtsClient()) - 2.0) < 1e-9,
+              "Scala .scl parser accepts an empty description line");
         const uint8_t abc[3] = {'a', 'b', 'c'};
         check(suite::sha256Hex(abc, 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
               "SHA-256 test vector matches NIST standard");
