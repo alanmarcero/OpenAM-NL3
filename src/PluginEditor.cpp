@@ -2875,8 +2875,14 @@ void OpenAmNl3Editor::openExtendedSettingsOverlay()
     suite::HardwareRomInfo hwInfo;
     hwInfo.isHardwareEmulator = false;
 
+    suite::ExtendedSettingsCapabilities caps;
+    caps.showSafetyBuffer = false;
+    caps.showTurboMidi = false;
+    caps.showMulticore = false;
+    caps.showOpenGl = false;
+    caps.showAuthenticDac = false;
     settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
-        proc_.getExtendedSettings(), &proc_.midiCc, &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL3");
+        proc_.getExtendedSettings(), &proc_.midiCc, &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL3", caps);
     settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed));
     addAndMakeVisible(*settingsDialog_);
     resized();
