@@ -1525,29 +1525,31 @@ void OpenAmNl3Editor::mouseDown(const juce::MouseEvent &e)
 
     // Unified Right-click OR Alt-click -> Lock Param / CC Assignment / Value (guarded against drag/toggle!)
     if (e.mods.isPopupMenu() || e.mods.isAltDown()) {
+        // Open the menu at the click, on the control.
+        const juce::Rectangle<int> at(e.getScreenX(), e.getScreenY(), 1, 1);
         if (he >= 0) {
             const int pid = resolveEncoderParam(he);
-            if (pid >= 0) proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this);
+            if (pid >= 0) proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this, at);
             return;
         }
         if (hk >= 0) {
             int pid = topKnobs_[static_cast<size_t>(hk)].paramId;
             if (hk == 3) {
                 proc_.midiCc.showMenu(std::vector<juce::String>{proc_.paramIdAt(nl3::P_NL3_UNISON_DETUNE),
-                                                                proc_.paramIdAt(nl3::P_NL2_UNISON_DETUNE)}, *this);
+                                                                proc_.paramIdAt(nl3::P_NL2_UNISON_DETUNE)}, *this, at);
                 return;
             }
             if (pid == nl3::P_ARP_RATE && proc_.getEffectiveParamValue(nl3::P_ARP_SYNC) != 0)
                 pid = nl3::P_ARP_SYNC_DIV;
-            proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this);
+            proc_.midiCc.showMenu(proc_.paramIdAt(pid), *this, at);
             return;
         }
         if (hb >= 0 && buttons_[static_cast<size_t>(hb)].actionId == ACT_UNISON_ANALOG) {
-            showUnisonModelMenu();
+            showUnisonModelMenu(at);
             return;
         }
         if (hb >= 0 && buttons_[static_cast<size_t>(hb)].primaryParamId >= 0) {
-            proc_.midiCc.showMenu(proc_.paramIdAt(buttons_[static_cast<size_t>(hb)].primaryParamId), *this);
+            proc_.midiCc.showMenu(proc_.paramIdAt(buttons_[static_cast<size_t>(hb)].primaryParamId), *this, at);
             return;
         }
         return;
@@ -2410,7 +2412,7 @@ void OpenAmNl3Editor::showSynthMenu()
         });
 }
 
-void OpenAmNl3Editor::showUnisonModelMenu()
+void OpenAmNl3Editor::showUnisonModelMenu(juce::Rectangle<int> at)
 {
     const auto cur = proc_.getExtendedSettings().rt;
     juce::PopupMenu menu;
@@ -2431,7 +2433,7 @@ void OpenAmNl3Editor::showUnisonModelMenu()
     menu.addSubMenu("Unison Body", bodySub);
     menu.addSubMenu("Unison Vintage", vintSub);
 
-    menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(at),
         [this](int sel) {
             if (sel <= 0)
                 return;
