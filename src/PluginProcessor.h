@@ -80,7 +80,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    // 42.9 s amp release (longest finite; 127 holds) + 91.7 s Post-FX delay ring to -60 dB.
+    double getTailLengthSeconds() const override { return 135.0; }
 
     int getNumPrograms() override;
     int getCurrentProgram() override;

@@ -270,6 +270,50 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         juce::PopupMenu::dismissAllActiveMenus();
     }
 
+    // The longest finite amp release through the Post-FX delay and reverb at their maximums ends within the tail
+    {
+        const double tail = proc.getTailLengthSeconds();
+        const double release = nl3::tables::envTimeSeconds(126); // 127 holds the note (manual p. 80).
+        const double sr = 48000.0;
+        suite::PostFxRack fx;
+        fx.prepare(sr);
+        suite::PostFxRack::Params fxp;
+        fxp.enabled = true;
+        fxp.delayOn = true;
+        fxp.delayDiv = 5; // A half note at 30 BPM clamps to the 1.9 s maximum.
+        fxp.delayFeedback = 0.88f;
+        fxp.delayDamp = 0.0f;
+        fxp.delayMix = 1.0f;
+        fxp.reverbOn = true;
+        fxp.reverbSize = 0.95f;
+        fxp.reverbDamp = 0.0f;
+        fxp.reverbMix = 1.0f;
+        // 120 Hz fits whole cycles into both delay taps (1.9 s and 1.425 s), so the echoes add in phase.
+        const int noteOff = static_cast<int>(2.0 * sr);
+        const int total = static_cast<int>((2.0 + tail + 5.0) * sr);
+        const double releasePerSample = std::log(1.0e-3) / (release * sr);
+        std::vector<float> l(512), r(512);
+        int lastLoud = 0;
+        for (int start = 0; start < total; start += 512) {
+            const int n = std::min(512, total - start);
+            for (int i = 0; i < n; ++i) {
+                const int s = start + i;
+                const double env = s < noteOff ? 1.0 : std::exp(releasePerSample * (s - noteOff));
+                const auto x = static_cast<float>(env * std::sin(2.0 * juce::MathConstants<double>::pi * 120.0 * s / sr));
+                l[static_cast<size_t>(i)] = x;
+                r[static_cast<size_t>(i)] = x;
+            }
+            fx.process(l.data(), r.data(), n, fxp, 30.0);
+            for (int i = 0; i < n; ++i)
+                if (std::max(std::abs(l[static_cast<size_t>(i)]), std::abs(r[static_cast<size_t>(i)])) >= 1.0e-3f)
+                    lastLoud = start + i;
+        }
+        const double ring = (lastLoud - noteOff) / sr;
+        std::printf("    tail: a %.1f s release through the Post-FX falls below -60 dBFS %.1f s after note-off; tail %.0f s\n",
+                    release, ring, tail);
+        check(ring < tail, "The longest finite release through the Post-FX delay and reverb ends within the tail");
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
