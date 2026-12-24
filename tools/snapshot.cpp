@@ -477,6 +477,23 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         proc.prepareToPlay(48000.0, 256);
         check(proc.getLatencySamples() == 0, "Zero-Latency mode drops safety limiter latency to 0 samples");
 
+        // SoftClip passes a -6 dBFS sine unchanged and holds a +6 dBFS sine at the ceiling
+        suite::SafetyLimiter softClip;
+        softClip.prepare(48000.0);
+        softClip.setMode(suite::SafetyLimiter::Mode::SoftClip);
+        std::vector<float> quiet(4800), loud(4800);
+        for (size_t i = 0; i < quiet.size(); ++i) {
+            quiet[i] = 0.5f * std::sin(juce::MathConstants<float>::twoPi * 1000.0f * static_cast<float>(i) / 48000.0f);
+            loud[i] = 4.0f * quiet[i];
+        }
+        auto quietOut = quiet;
+        softClip.process(quietOut.data(), quietOut.data(), static_cast<int>(quietOut.size()));
+        softClip.process(loud.data(), loud.data(), static_cast<int>(loud.size()));
+        const auto loudRange = juce::FloatVectorOperations::findMinAndMax(loud.data(), static_cast<int>(loud.size()));
+        check(quietOut == quiet, "SoftClip limiter passes a -6 dBFS sine unchanged");
+        check(std::max(-loudRange.getStart(), loudRange.getEnd()) <= juce::Decibels::decibelsToGain(softClip.ceilingDb()) + 1e-6f,
+              "SoftClip limiter holds a +6 dBFS sine at the ceiling");
+
         // Scala parser + MTS-ESP graceful fallback + SHA-256 / CRC32 checks
         suite::TuningTable tt;
         const std::string scl = "! 12-tet test\nTest 12\n12\n100.0\n200.0\n300.0\n400.0\n500.0\n600.0\n700.0\n800.0\n900.0\n1000.0\n1100.0\n2/1\n";
