@@ -410,6 +410,10 @@ void testModulationAndMorphPolarities()
     // Unclamped Keyboard Morph extrapolates above C6 (MIDI 84 -> 1.0, MIDI 96 -> 1.25)
     CHECK(std::abs(nl3::tables::keyboardMorphSource(96) - 1.25) < 1e-9, "Keyboard Morph must extrapolate above C6");
     CHECK(std::abs(nl3::tables::keyboardMorphSource(24) - (-0.25)) < 1e-9, "Keyboard Morph must extrapolate below C2");
+
+    // OS v1.20 vibrato rate table: 4 + 4 * raw / 127 Hz
+    CHECK(nl3::tables::vibratoRateHz(127) == 8.0, "Vibrato rate 127 must be 8.00 Hz");
+    CHECK(std::abs(nl3::tables::vibratoRateHz(64) - 6.01575) < 1e-4, "Vibrato rate 64 must be 6.01575 Hz");
 }
 
 void testDualUnisonChordMonoAndArp()
