@@ -70,14 +70,14 @@ Because OpenAM-NL3 is a clean-room implementation without proprietary ROM extrac
 
 ## Building from source
 
-Requires CMake 3.22+ and a C11/C++17 compiler (macOS 11.0+ `arm64`, Windows, or Linux). Formats default to VST3 and Standalone, plus AU on macOS and LV2 on Linux. JUCE 8.0.9 is fetched from GitHub unless `-DOPENAMNL3_JUCE_DIR=/path/to/JUCE` is set.
+Requires CMake 3.22+ and a C11/C++17 compiler (macOS 11.0+ `arm64`, Windows, or Linux). Formats default to VST3, CLAP, and Standalone, plus AU on macOS and LV2 on Linux. JUCE 8.0.9 is fetched from GitHub unless `-DOPENAMNL3_JUCE_DIR=/path/to/JUCE` is set.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DOPENAMNL3_JUCE_DIR=/path/to/JUCE
 cmake --build build --config Release
 ```
 
-Outputs are written under `build/OpenAMNL3_artefacts/Release/` (`VST3/OpenAM-NL3.vst3`, `AU/OpenAM-NL3.component` on macOS, `LV2/OpenAM-NL3.lv2` on Linux, and `Standalone/OpenAM-NL3`). Pass `-DOPENAMNL3_SNAPSHOT=ON` to also build the deterministic UI verifier `OpenAMNL3Shot`.
+Outputs are written under `build/OpenAMNL3_artefacts/Release/` (`VST3/OpenAM-NL3.vst3`, `CLAP/OpenAM-NL3.clap`, `AU/OpenAM-NL3.component` on macOS, `LV2/OpenAM-NL3.lv2` on Linux, and `Standalone/OpenAM-NL3`). Pass `-DOPENAMNL3_SNAPSHOT=ON` to also build the deterministic UI verifier `OpenAMNL3Shot`.
 
 Standalone unit tests (no JUCE required):
 
