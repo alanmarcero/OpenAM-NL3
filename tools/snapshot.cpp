@@ -70,6 +70,45 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         check(unreadShown == 0, "Extended Settings shows " + juce::String(unreadShown) + " controls the engine never reads");
     }
 
+    // The toolbar LIM button is lit exactly when the safety limiter is on, after a click or a restored state
+    {
+        suite::SuiteToolbar *bar = nullptr;
+        std::function<void(juce::Component &)> findBar = [&](juce::Component &c) {
+            if (auto *t = dynamic_cast<suite::SuiteToolbar *>(&c))
+                bar = t;
+            for (auto *child : c.getChildren())
+                findBar(*child);
+        };
+        findBar(ed);
+        juce::TextButton *lim = nullptr, *prev = nullptr;
+        if (bar != nullptr)
+            for (auto *child : bar->getChildren())
+                if (auto *b = dynamic_cast<juce::TextButton *>(child)) {
+                    if (b->getTitle() == "Safety Limiter")
+                        lim = b;
+                    if (b->getTitle() == "Previous Patch")
+                        prev = b;
+                }
+        check(lim != nullptr && prev != nullptr, "Toolbar must have the Safety Limiter and Previous Patch buttons");
+        if (lim != nullptr && prev != nullptr) {
+            const auto rt = proc.getExtendedSettings().rt;
+            auto staleLim = [&] {
+                const bool lit = lim->findColour(juce::TextButton::buttonColourId) != prev->findColour(juce::TextButton::buttonColourId);
+                return lit != (lim->getButtonText() != "LIM:-");
+            };
+            int stale = 0;
+            for (int click = 0; click < 4; ++click) {
+                lim->onClick();
+                stale += staleLim() ? 1 : 0;
+            }
+            for (const int mode : {0, 1, rt.limiterMode}) {
+                bar->setMasterState(rt.masterVolumeDb, mode, rt.lockMasterSection);
+                stale += staleLim() ? 1 : 0;
+            }
+            check(stale == 0, "LIM button colour is stale in " + juce::String(stale) + " of 7 states");
+        }
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
