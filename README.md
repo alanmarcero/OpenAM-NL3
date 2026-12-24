@@ -18,7 +18,8 @@ Independent clean-room project: unaffiliated with and unendorsed by the original
 - Dual Unison and Chord Memory: `NL3 UNISON` provides the 5-virtual-voice true-stereo allpass-diffused ensemble with zero voice cost, while `UNISON STACK` (`NL2 1-24`) stacks 1 to 24 voices per note with independent detune, uncorrelated oscillator phases, and stereo spread across a pre-allocated 576-voice pool (24 logical notes x 24 stacked voices) with no polyphony loss. Both unison modes can run together, alongside learnable Chord Memory (up to 24 voices) with a clickable 2-octave editor in `EDIT View 3`.
 - Front-panel `ANALOG` Unison button (and **Extended Settings → Tuning & Voice → Unison Model**): left-click cycles **Analog (60% detune)**, **Analog (full detune)**, and **Classic** (right-click opens the Model, Body, and Vintage menu). On **UNISON STACK** with four or more voices, **Unison Vintage** varies tuning, cutoff, and gain, and **Unison Body** steadies the fundamental in suitable subtractive patches. The **NL3 UNISON** stereo ensemble stays independent. **Analog (60% detune)** is the default for new instances, while legacy sessions without a saved unison model recall **Classic**.
 - Arpeggiator with direction, octave, and clock-sync modes, 2/3/4-note sliding-window Sub-Arp, and clickable 16-step variable-length Mask grid.
-- Two-page hardware panel (`1840 x 768` native, `0.75x` default window): FRONT provides 26 encoders with 15-LED rings, a 2x16 backlit dot-matrix LCD, and a 3-digit 7-segment Pitch display; EDIT exposes all 220 host-automatable parameters across three views with right-click `Lock Param`, MIDI CC Learn/Map, and typed value entry. ADSR and Mod Env releases taper asymptotically through `-96 dB` to zero.
+- Two-page hardware panel (`1840 x 990` native, `1840 x 770` with the keyboard hidden, `0.75x` default window): FRONT provides 26 encoders with 15-LED rings, a 2x16 backlit dot-matrix LCD, and a 3-digit 7-segment Pitch display; EDIT exposes all 220 host-automatable parameters across three views with right-click `Lock Param`, MIDI CC Learn/Map, and typed value entry. ADSR and Mod Env releases taper asymptotically through `-96 dB` to zero.
+- Playable 49-key keyboard (`C2-C6`) with a Pitch Stick and Mod Wheel. The click position on a key sets the velocity (44-127).
 - Quality modes: `Standard 1x` (~10.9% single-core RTF for 24 voices at 48 kHz) and `HQ 2x` oversampling (~17.8% single-core RTF).
 
 ## Screenshots
@@ -27,7 +28,7 @@ FRONT panel with Morph Assign, Dual Unison, Arpeggiator, and Chord Memory lit:
 
 ![OpenAM-NL3 lit front panel](docs/screenshots/lit.png)
 
-Default `0.75x` window size (`1380 x 576`):
+Default `0.75x` window size (`1380 x 793`, including the toolbar):
 
 ![OpenAM-NL3 default 0.75x window](docs/screenshots/window075.png)
 
