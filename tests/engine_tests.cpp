@@ -418,6 +418,11 @@ void testModulationAndMorphPolarities()
     // The LCD shows the LFO rate as a period (manual p. 43)
     CHECK(nl3::formatParamValue(nl3::P_LFO1_RATE, 85) == "48.5ms" && nl3::formatParamValue(nl3::P_LFO2_RATE, 127) == "1.91ms",
           "LFO rate 85 must read 48.5ms, got " + nl3::formatParamValue(nl3::P_LFO1_RATE, 85));
+
+    // The LCD shows the env sustain in dB (manual pp. 80, 83)
+    CHECK(nl3::formatParamValue(nl3::P_AENV_SUS, 0) == "-Inf dB" && nl3::formatParamValue(nl3::P_AENV_SUS, 64) == "-11.9dB"
+              && nl3::formatParamValue(nl3::P_FENV_SUS, 127) == "0.0dB",
+          "Env sustain 64 must read -11.9dB, got " + nl3::formatParamValue(nl3::P_AENV_SUS, 64));
 }
 
 void testDualUnisonChordMonoAndArp()

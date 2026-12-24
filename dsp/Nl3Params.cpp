@@ -399,6 +399,14 @@ std::string formatParamValue(int id, int val, const Program *prog)
     case P_LFO1_RATE:
     case P_LFO2_RATE:
         return fmtTime(1.0 / tables::lfoRateHz(val), false, val);
+    case P_AENV_SUS:
+    case P_FENV_SUS: {
+        const double gain = tables::sustainGain(val);
+        if (gain <= 0.0)
+            return "-Inf dB";
+        std::snprintf(buf, sizeof(buf), "%.1fdB", 20.0 * std::log10(gain));
+        return buf;
+    }
     case P_LFO1_SYNC_DIV:
     case P_LFO2_SYNC_DIV:
         return tables::LFO_SYNC_LABELS[tables::lfoSyncBin(val)];
@@ -491,8 +499,6 @@ std::string formatParamValue(int id, int val, const Program *prog)
     case P_FENV_AMT:
     case P_OSCMOD_AMT:
     case P_FILT_RES:
-    case P_AENV_SUS:
-    case P_FENV_SUS:
     case P_OSC1_SHAPE:
     case P_OSC2_SHAPE:
     case P_OSCMIX:
