@@ -414,6 +414,10 @@ void testModulationAndMorphPolarities()
     // OS v1.20 vibrato rate table: 4 + 4 * raw / 127 Hz
     CHECK(nl3::tables::vibratoRateHz(127) == 8.0, "Vibrato rate 127 must be 8.00 Hz");
     CHECK(std::abs(nl3::tables::vibratoRateHz(64) - 6.01575) < 1e-4, "Vibrato rate 64 must be 6.01575 Hz");
+
+    // The LCD shows the LFO rate as a period (manual p. 43)
+    CHECK(nl3::formatParamValue(nl3::P_LFO1_RATE, 85) == "48.5ms" && nl3::formatParamValue(nl3::P_LFO2_RATE, 127) == "1.91ms",
+          "LFO rate 85 must read 48.5ms, got " + nl3::formatParamValue(nl3::P_LFO1_RATE, 85));
 }
 
 void testDualUnisonChordMonoAndArp()
