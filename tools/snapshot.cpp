@@ -162,6 +162,10 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
           "LastSessionState must check the settings file the Standalone app writes");
 #endif
 
+    for (const char *validator : {"auval", "auvaltool", "pluginval", "vst3plugintesthost"})
+        check(suite::LastSessionState::isPluginHelperProcessName(validator),
+              juce::String("LastSessionState must stay off in ") + validator);
+
     // 4b. Last-session restart persistence (simulated DAW reset / Standalone restart in isolated temp file)
     {
         const juce::File sessionFile = tmpRoot.getChildFile("last-state-test.bin");
