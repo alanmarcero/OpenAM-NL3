@@ -415,7 +415,13 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
     if (cfgVer != lastAudioExtCfgVersion_ || nonRt != lastAudioNonRealtime_) {
         lastAudioExtCfgVersion_ = cfgVer;
         lastAudioNonRealtime_ = nonRt;
+        const auto prev = rtSettingsAudio_;
         rtSettingsAudio_ = rtSettingsBuf_.read();
+        // The new settings can filter or move the note-off of a held key.
+        if (rtSettingsAudio_.midiChannelFilter != prev.midiChannelFilter || rtSettingsAudio_.mpeEnabled != prev.mpeEnabled
+            || rtSettingsAudio_.scaleLockType != prev.scaleLockType || rtSettingsAudio_.scaleLockRoot != prev.scaleLockRoot
+            || rtSettingsAudio_.sustainInverted != prev.sustainInverted)
+            engine_.releaseAllNotes(true);
         nl3::ExtendedVoiceConfig vcfg = extVoiceCfgBuf_.read();
         const int activeQual = nonRt ? rtSettingsAudio_.offlineQuality : rtSettingsAudio_.realtimeQuality;
         vcfg.qualityOverride = (activeQual == 0) ? 0 : 1;

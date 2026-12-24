@@ -559,6 +559,20 @@ void runStuckNoteChecks(const juce::File &tmpRoot)
     const float bypassTail = pumpPeak(proc, 24000 / 256);
     std::printf("    note-off during a host bypass: played peak %.4f, tail peak %.6f\n", bypassPlayed, bypassTail);
     check(bypassPlayed > 0.01f && bypassTail < 1e-4f, "A note-off sent during a host bypass must release the note");
+
+    // Scale lock moves the note-off of a key held before the change. The note must still end.
+    juce::MidiBuffer on61;
+    on61.addEvent(juce::MidiMessage::noteOn(1, 61, juce::uint8(100)), 7);
+    juce::MidiBuffer off61;
+    off61.addEvent(juce::MidiMessage::noteOff(1, 61), 7);
+    const float lockPlayed = pumpPeak(proc, 20, on61);
+    auto settings = proc.getExtendedSettings();
+    settings.rt.scaleLockType = static_cast<int>(suite::ScaleLockType::Major);
+    proc.applyExtendedSettings(settings);
+    pumpPeak(proc, 2 * 48000 / 256, off61);
+    const float lockTail = pumpPeak(proc, 24000 / 256);
+    std::printf("    note-off after a scale lock change: played peak %.4f, tail peak %.6f\n", lockPlayed, lockTail);
+    check(lockPlayed > 0.01f && lockTail < 1e-4f, "A scale lock change while a key is held must release the note");
 }
 
 } // namespace
