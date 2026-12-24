@@ -129,7 +129,7 @@ private:
     void showInitMenu();
     void showClockMenu();
     void showSynthMenu();
-    void showUnisonModelMenu();
+    void showUnisonModelMenu(juce::Rectangle<int> at);
     void showTransientLcd(const juce::String &l1, const juce::String &l2);
     void showPitchStickLcd(float bend);
     void showModWheelLcd(float norm01);

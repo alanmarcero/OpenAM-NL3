@@ -845,7 +845,8 @@ void EditViewsPanel::mouseDown(const juce::MouseEvent &e)
     // Unified Right-click or Alt-click -> Lock Param / CC Assignment / Value (NEVER trigger drag/toggle!)
     if (e.mods.isPopupMenu() || e.mods.isAltDown()) {
         if (hc >= 0 && controls_[static_cast<size_t>(hc)].paramId >= 0) {
-            proc_.midiCc.showMenu(proc_.paramIdAt(controls_[static_cast<size_t>(hc)].paramId), *this);
+            proc_.midiCc.showMenu(proc_.paramIdAt(controls_[static_cast<size_t>(hc)].paramId), *this,
+                                  {e.getScreenX(), e.getScreenY(), 1, 1});
         }
         return;
     }

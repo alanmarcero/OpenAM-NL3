@@ -246,6 +246,30 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         }
     }
 
+    // A right-click on a knob opens its menu at the knob, not at the panel edge
+    {
+        ed.setActivePage(0);
+        juce::PopupMenu::dismissAllActiveMenus();
+        const auto knobPt = ed.panelPtToEditorPt({140.5f * nl3ui::MM, 86.6f * nl3ui::MM});
+        const float radius = ed.panelPtToEditorPt({152.7f * nl3ui::MM, 86.6f * nl3ui::MM}).x - knobPt.x;
+        const auto now = juce::Time::getCurrentTime();
+        const juce::MouseEvent rightClick(juce::Desktop::getInstance().getMainMouseSource(), knobPt,
+                                          juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier),
+                                          juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                          &ed, &ed, now, knobPt, now, 1, false);
+        ed.mouseDown(rightClick);
+        auto &desktop = juce::Desktop::getInstance();
+        const auto *menu = desktop.getNumComponents() > 0 ? desktop.getComponent(desktop.getNumComponents() - 1) : nullptr;
+        const auto knobScreen = ed.localPointToGlobal(knobPt);
+        std::printf("    knob menu at %d,%d; knob at %.0f,%.0f, radius %.0f\n", menu != nullptr ? menu->getScreenX() : -1,
+                    menu != nullptr ? menu->getScreenY() : -1, static_cast<double>(knobScreen.x),
+                    static_cast<double>(knobScreen.y), static_cast<double>(radius));
+        check(menu != nullptr && std::abs(static_cast<float>(menu->getScreenX()) - knobScreen.x) <= radius
+                  && std::abs(static_cast<float>(menu->getScreenY()) - knobScreen.y) <= radius,
+              "A knob's right-click menu opens at the knob");
+        juce::PopupMenu::dismissAllActiveMenus();
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
