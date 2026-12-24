@@ -2431,7 +2431,7 @@ void OpenAmNl3Editor::showUnisonModelMenu()
     menu.addSubMenu("Unison Body", bodySub);
     menu.addSubMenu("Unison Vintage", vintSub);
 
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+    menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
         [this](int sel) {
             if (sel <= 0)
                 return;
