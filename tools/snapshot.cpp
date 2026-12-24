@@ -125,6 +125,26 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
               "Switch parameters must parse their mode names");
     }
 
+    // Shift+RUN opens the Arp edit view and keeps Arp clock sync (manual pp. 99, 101)
+    {
+        ed.setActivePage(0);
+        const int syncBefore = proc.getEffectiveParamValue(nl3::P_ARP_SYNC);
+        const auto runPt = ed.panelPtToEditorPt({84.8f * nl3ui::MM, 55.5f * nl3ui::MM});
+        const auto now = juce::Time::getCurrentTime();
+        const juce::MouseEvent shiftClick(juce::Desktop::getInstance().getMainMouseSource(), runPt,
+                                          juce::ModifierKeys(juce::ModifierKeys::shiftModifier | juce::ModifierKeys::leftButtonModifier),
+                                          juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                          &ed, &ed, now, runPt, now, 1, false);
+        ed.mouseDown(shiftClick);
+        ed.mouseUp(shiftClick);
+        check(proc.getEffectiveParamValue(nl3::P_ARP_SYNC) == syncBefore && proc.uiPage.load() == 1 && proc.editSubTab.load() == 2,
+              "Shift+RUN must open the Arp edit view: arp_sync " + juce::String(syncBefore) + " -> "
+                  + juce::String(proc.getEffectiveParamValue(nl3::P_ARP_SYNC)) + ", page " + juce::String(proc.uiPage.load()));
+        proc.setParamFromUi(nl3::P_ARP_SYNC, syncBefore);
+        ed.setActivePage(0);
+        ed.setEditTab(0);
+    }
+
     // 1. Factory banks loaded cleanly (128 + 128 = 256)
     check(proc.getNumBanks() >= 2, "Expected at least 2 embedded factory banks");
     check(proc.getBankSize(0) == 128, "Bank 1 must have 128 programs");
