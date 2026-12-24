@@ -235,6 +235,9 @@ private:
     double pitchBend_ = 0.0;
     double ccVolume_ = 1.0;
     double ccPan_ = 0.0;
+    double outGainL_ = -1.0; // Below 0: take the target gain on the next block.
+    double outGainR_ = -1.0;
+    double gainSmoothCoeff_ = 0.0;
     uint8_t muteMask_ = 0;
 
     double hostBpm_ = 120.0;
