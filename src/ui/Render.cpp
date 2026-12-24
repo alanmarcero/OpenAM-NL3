@@ -53,6 +53,7 @@ void drawSevenSegDigit(juce::Graphics &g, float x, float y, float w, float h, ch
     case '8': mask = 0x7F; break;
     case '9': mask = 0x6F; break;
     case '-': mask = 0x40; break;
+    case '!': mask = 0x46; break; // "-1" in one digit
     case 'P': mask = 0x73; break;
     case 'F': mask = 0x71; break;
     case 'H': mask = 0x76; break;
@@ -962,11 +963,18 @@ void drawPitch7Seg(juce::Graphics &g, juce::Rectangle<float> winMm, const juce::
     char digits[3] = {' ', ' ', ' '};
     bool dots[3] = {false, false, false};
     int dIdx = 0;
+    // With more than 3 digits, "-1" uses one digit, as in "0.-19" (manual p. 68).
+    const bool joinMinusOne = text.removeCharacters(".").length() > 3;
     for (int i = 0; i < text.length() && dIdx < 3; ++i) {
         const char c = static_cast<char>(text[i]);
         if (c == '.') {
             if (dIdx > 0)
                 dots[dIdx - 1] = true;
+            continue;
+        }
+        if (joinMinusOne && c == '-' && i + 1 < text.length() && text[i + 1] == '1') {
+            digits[dIdx++] = '!';
+            ++i;
             continue;
         }
         digits[dIdx++] = c;

@@ -2483,7 +2483,8 @@ void OpenAmNl3Editor::formatPitch7Seg(juce::String &out) const
     if (kbtOff) {
         const double hz = nl3::tables::osc2FixedHz(proc_.getEffectiveParamValue(nl3::P_OSC2_COARSE),
                                                    proc_.getEffectiveParamValue(nl3::P_OSC2_FINE));
-        if (hz >= 1000.0) { out = juce::String::formatted("%.1f", hz * 0.001); return; }
+        if (hz >= 10000.0) { out = juce::String::formatted("%.1f", hz * 0.001); return; }
+        if (hz >= 1000.0) { out = juce::String::formatted("%.2f", hz * 0.001); return; }
         if (hz >= 100.0)  { out = juce::String::formatted("%3.0f", hz); return; }
         out = juce::String::formatted("%.1f", hz);
         return;
@@ -2491,14 +2492,17 @@ void OpenAmNl3Editor::formatPitch7Seg(juce::String &out) const
     if (wave == 5) {
         const int cVal = proc_.getEffectiveParamValue(nl3::P_OSC2_CARRIER_PITCH);
         const int mVal = proc_.getEffectiveParamValue(nl3::P_OSC2_MOD_PITCH);
+        // Carrier pitch left of the dot, modulator pitch right of it (manual pp. 64, 68-69).
         if (partial) {
             const int cp = nl3::tables::dualSineCarrierPartialIndex(cVal);
-            const int mp = static_cast<int>(std::lround(nl3::tables::partialDisplayValue(mVal)));
-            out = juce::String(cp) + "." + juce::String(std::clamp(std::abs(mp), 0, 99));
+            const double mp = nl3::tables::partialDisplayValue(mVal);
+            // A trailing dot marks a half step: -1.5 shows as "-1.".
+            const bool half = std::abs(std::abs(mp - std::trunc(mp)) - 0.5) < 1e-9;
+            out = juce::String(cp) + "." + juce::String(static_cast<int>(half ? std::trunc(mp) : std::round(mp))) + (half ? "." : "");
             return;
         }
-        const int cs = nl3::tables::dualSineCarrierSemitones(cVal);
-        out = juce::String(cs);
+        out = juce::String(nl3::tables::dualSineCarrierSemitones(cVal)) + "."
+            + juce::String(nl3::tables::dualSineModulatorSemitones(mVal));
         return;
     }
     if (partial) {
