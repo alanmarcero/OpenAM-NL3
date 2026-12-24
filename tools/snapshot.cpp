@@ -156,6 +156,12 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         w2.deleteFile();
     }
 
+#if JUCE_MAC
+    check(proc.lastSessionForTesting().standaloneSettingsFile()
+              == juce::File("~/Library/Application Support/OpenAM-NL3.settings"),
+          "LastSessionState must check the settings file the Standalone app writes");
+#endif
+
     // 4b. Last-session restart persistence (simulated DAW reset / Standalone restart in isolated temp file)
     {
         const juce::File sessionFile = tmpRoot.getChildFile("last-state-test.bin");
