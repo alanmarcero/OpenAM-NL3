@@ -65,9 +65,70 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
                 countUnread(*child);
         };
         ed.setSettingsOverlayVisible(true);
+        juce::StringArray qualItems;
+        std::function<void(juce::Component &)> collectCombos = [&](juce::Component &c) {
+            if (auto *cb = dynamic_cast<juce::ComboBox *>(&c)) {
+                int idx = 0;
+                while (idx < cb->getNumItems()) {
+                    qualItems.add(cb->getItemText(idx));
+                    ++idx;
+                }
+            }
+            if (auto *tabs = dynamic_cast<juce::TabbedComponent *>(&c)) {
+                int idx = 0;
+                while (idx < tabs->getNumTabs()) {
+                    collectCombos(*tabs->getTabContentComponent(idx));
+                    ++idx;
+                }
+                return;
+            }
+            const auto &kids = c.getChildren();
+            std::for_each(kids.begin(), kids.end(), [&](juce::Component *child) { collectCombos(*child); });
+        };
         countUnread(ed);
+        collectCombos(ed);
         ed.setSettingsOverlayVisible(false);
         check(unreadShown == 0, "Extended Settings shows " + juce::String(unreadShown) + " controls the engine never reads");
+        check(qualItems.contains("Auto (Panel Quality)") && qualItems.contains("2x High Quality")
+                  && !qualItems.contains("4x High Quality"),
+              "Extended Settings lists Auto/1x/2x quality options and omits unsupported 4x");
+
+        // SUITE-005: default realtimeQuality (-1) follows panel Quality, overrides force 1x/2x, and v1 XML migrates 1 -> -1.
+        juce::XmlElement v1("OpenAMExtendedSettings");
+        v1.setAttribute("version", 1);
+        v1.setAttribute("realtimeQuality", 1);
+        juce::XmlElement v2("OpenAMExtendedSettings");
+        v2.setAttribute("version", 2);
+        v2.setAttribute("realtimeQuality", 1);
+        suite::ExtendedSettings migrated, explicit2x;
+        migrated.fromXml(&v1);
+        explicit2x.fromXml(&v2);
+        auto renderQual = [&](int rtQual, int panelQual) {
+            auto qp = std::make_unique<OpenAmNl3Processor>();
+            qp->setTestProgramFolder(tmpRoot.getChildFile("QualPrograms"));
+            qp->setPlayConfigDetails(0, 2, 48000.0, 256);
+            qp->prepareToPlay(48000.0, 256);
+            qp->loadSoundInit();
+            qp->setParamFromUi(nl3::P_QUALITY, panelQual);
+            auto s = qp->getExtendedSettings();
+            s.rt.vintageDrift = 0.0f;
+            s.rt.unisonModel = 0;
+            s.rt.realtimeQuality = rtQual;
+            qp->applyExtendedSettings(s, false);
+            juce::AudioBuffer<float> b(2, 256);
+            juce::MidiBuffer on;
+            on.addEvent(juce::MidiMessage::noteOn(1, 96, juce::uint8(110)), 0);
+            b.clear();
+            qp->processBlock(b, on);
+            return std::vector<float>(b.getReadPointer(0), b.getReadPointer(0) + 256);
+        };
+        const auto autoStd = renderQual(-1, 0);
+        const auto autoHq = renderQual(-1, 1);
+        const auto force1x = renderQual(0, 1);
+        const auto force2x = renderQual(1, 0);
+        check(proc.getExtendedSettings().rt.realtimeQuality == -1 && migrated.rt.realtimeQuality == -1
+                  && explicit2x.rt.realtimeQuality == 1 && autoStd != autoHq && force1x == autoStd && force2x == autoHq,
+              "Realtime Quality defaults to Auto (Panel Quality), migrates v1, and forces 1x/2x overrides");
     }
 
     // The toolbar LIM button is lit exactly when the safety limiter is on, after a click or a restored state
