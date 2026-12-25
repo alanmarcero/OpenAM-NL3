@@ -2887,6 +2887,8 @@ void OpenAmNl3Editor::openExtendedSettingsOverlay()
     caps.showMulticore = false;
     caps.showOpenGl = false;
     caps.showAuthenticDac = false;
+    caps.hasPanelQuality = true;
+    caps.maxQualityIndex = 1;
     settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
         proc_.getExtendedSettings(), &proc_.midiCc, &proc_.mtsClient(), hwInfo, std::move(cb), "OpenAM-NL3", caps);
     settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed));

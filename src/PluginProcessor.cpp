@@ -422,7 +422,7 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
             engine_.releaseAllNotes(true);
         nl3::ExtendedVoiceConfig vcfg = extVoiceCfgBuf_.read();
         const int activeQual = nonRt ? rtSettingsAudio_.offlineQuality : rtSettingsAudio_.realtimeQuality;
-        vcfg.qualityOverride = (activeQual == 0) ? 0 : 1;
+        vcfg.qualityOverride = activeQual < 0 ? -1 : (activeQual == 0 ? 0 : 1);
         engine_.setExtendedConfig(vcfg);
         macroRtAudio_ = macroRtBuf_.read();
     }
