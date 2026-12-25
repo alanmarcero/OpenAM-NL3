@@ -2,6 +2,10 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## [0.3.5] - 2026-12-25
+
+- Extended Settings Realtime Quality and Offline Render Quality offer Auto (Panel Quality), 1x Low-Latency and 2x High Quality without an unused 4x option, defaulting to Auto and migrating saved version 1 sessions so the panel Quality switch controls 1x and 2x oversampling.
+
 ## [0.3.4] - 2026-12-24
 
 - Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
