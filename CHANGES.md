@@ -2,6 +2,10 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## [0.3.4] - 2026-12-24
+
+- Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
+
 ## [0.3.3] - 2026-12-24
 
 - Changing the MIDI channel filter, MPE, scale lock or pedal polarity while a key is held no longer leaves the note stuck.
