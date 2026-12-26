@@ -133,7 +133,12 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
     tbCb.onRedo = [this]() { proc_.performRedo(); repaint(); };
     tbCb.onSelectAb = [this](int slot) { proc_.selectAbSlot(slot); repaint(); };
     tbCb.onCopyAb = [this]() { proc_.copyActiveAbSlot(); repaint(); };
-    tbCb.onPanic = [this]() { proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); repaint(); };
+    tbCb.onPanic = [this]() {
+        releaseAllPerformanceInputs();
+        proc_.sendPanic();
+        showTransientLcd("MIDI Panic", "All Notes Off");
+        repaint();
+    };
     tbCb.onMasterVolumeChanged = [this](float db) {
         auto s = proc_.getExtendedSettings();
         s.rt.masterVolumeDb = db;
@@ -556,8 +561,8 @@ void OpenAmNl3Editor::paintStaticFrontLayer(juce::Graphics &g)
     drawLabel(g, "Partial", {195.2f, 78.6f}, 1.65f, col::inkWhite, Face::archivoCond);
     drawLabel(g, "KBT Off", {195.2f, 89.2f}, 1.55f, col::inkShiftGrey, Face::archivoCond);
     drawLabel(g, "Pitch",   {214.7f, 75.2f}, 1.8f,  col::inkWhite, Face::archivoBold);
-    drawDarkPill(g, {209.2f, 90.6f}, 10.6f, 3.0f, "Carrier");
-    drawDarkPill(g, {220.4f, 90.6f}, 11.4f, 3.0f, "Modulat");
+    drawDarkPill(g, {207.8f, 90.4f}, 10.6f, 3.0f, "Carrier");
+    drawDarkPill(g, {220.8f, 90.4f}, 14.0f, 3.0f, "Modulator");
     drawNoiseFilterIcons(g, {206.0f, 130.0f});
 
     // Osc Mod 2x3 Mode labels
@@ -1115,8 +1120,53 @@ float OpenAmNl3Editor::pitchStickFromX(float pxX, bool fine) noexcept
     return applyPitchStickCurve(linear);
 }
 
+void OpenAmNl3Editor::stopBrowserAudition()
+{
+    ++auditionGen_;
+    if (auditionActive_) {
+        auditionActive_ = false;
+        proc_.triggerAuditionNote(false, 60);
+    }
+}
+
+bool OpenAmNl3Editor::isBrowserOverlayVisible() const noexcept
+{
+    return patchBrowser_ != nullptr && patchBrowser_->isVisible();
+}
+
+bool OpenAmNl3Editor::isTextEntryActive() const noexcept
+{
+    if (dynamic_cast<juce::TextEditor *>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+        return true;
+    return juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+}
+
+bool OpenAmNl3Editor::isOverlayBlockingKeys() const noexcept
+{
+    if (isTextEntryActive())
+        return true;
+    if (isBrowserOverlayVisible())
+        return true;
+    return settingsDialog_ != nullptr && settingsDialog_->isVisible();
+}
+
+void OpenAmNl3Editor::triggerBrowserAutoAuditionForTesting()
+{
+    stopBrowserAudition();
+    const uint64_t gen = auditionGen_;
+    proc_.triggerAuditionNote(true, 60);
+    auditionActive_ = true;
+    juce::Timer::callAfterDelay(280, [safe = juce::Component::SafePointer<OpenAmNl3Editor>(this), gen]() {
+        if (safe == nullptr || safe->auditionGen_ != gen)
+            return;
+        safe->auditionActive_ = false;
+        safe->proc_.triggerAuditionNote(false, 60);
+    });
+}
+
 void OpenAmNl3Editor::releaseAllPerformanceInputs()
 {
+    stopBrowserAudition();
     if (auditionNoteHeld_) {
         auditionNoteHeld_ = false;
         proc_.triggerAuditionNote(false, 60);
@@ -1125,8 +1175,9 @@ void OpenAmNl3Editor::releaseAllPerformanceInputs()
         proc_.uiNoteOff(activeMouseNote_);
         activeMouseNote_ = -1;
     }
-    if (dragKind_ == DragKind::PitchStick) {
-        dragKind_ = DragKind::None;
+    if (dragKind_ == DragKind::PitchStick || std::abs(proc_.getTelemetry().pitchStick) > 1e-4f) {
+        if (dragKind_ == DragKind::PitchStick)
+            dragKind_ = DragKind::None;
         proc_.uiSetPitchStick(0.0f);
     }
     int qi = 0;
@@ -1871,8 +1922,10 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
     repaint();
 }
 
-void OpenAmNl3Editor::mouseUp(const juce::MouseEvent &)
+void OpenAmNl3Editor::mouseUp(const juce::MouseEvent &e)
 {
+    if (dragKind_ != DragKind::None && e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown())
+        return;
     if (auditionNoteHeld_) {
         auditionNoteHeld_ = false;
         proc_.triggerAuditionNote(false, 60);
@@ -2018,12 +2071,12 @@ void OpenAmNl3Editor::mouseWheelMove(const juce::MouseEvent &e, const juce::Mous
 bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
 {
     if (key.isKeyCode(juce::KeyPress::escapeKey)) {
-        if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
-            patchBrowser_->setVisible(false);
+        if (isBrowserOverlayVisible()) {
+            setBrowserOverlayVisible(false);
             return true;
         }
         if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
-            settingsDialog_->setVisible(false);
+            setSettingsOverlayVisible(false);
             return true;
         }
         releaseAllPerformanceInputs();
@@ -2031,54 +2084,66 @@ bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
         repaint();
         return true;
     }
-    if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z') {
-        if (key.getModifiers().isShiftDown())
-            proc_.performRedo();
-        else
-            proc_.performUndo();
-        repaint();
-        return true;
+    if (isTextEntryActive())
+        return false;
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() || mods.isCtrlDown()) {
+        const int kc = key.getKeyCode();
+        if (kc == 'Z' || kc == 'z') {
+            const bool didAct = mods.isShiftDown() ? proc_.performRedo() : proc_.performUndo();
+            if (didAct)
+                repaint();
+            return true;
+        }
+        if (kc == 'Y' || kc == 'y') {
+            if (proc_.performRedo())
+                repaint();
+            return true;
+        }
+        return false;
     }
-    if (!qwertyCaptureEnabled_)
+    if (!qwertyCaptureEnabled_ || isOverlayBlockingKeys())
         return false;
     if (key.isKeyCode(juce::KeyPress::leftKey)) { proc_.stepProgram(-1); repaint(); return true; }
     if (key.isKeyCode(juce::KeyPress::rightKey)) { proc_.stepProgram(1); repaint(); return true; }
     return false;
 }
 
-bool OpenAmNl3Editor::keyStateChanged(bool)
+bool OpenAmNl3Editor::syncQwertyState(const std::function<bool(int)> &isKeyDown, juce::ModifierKeys mods)
 {
     if (!qwertyCaptureEnabled_)
         return false;
-    if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyModifierKeyDown()
-        && !juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()) {
-        return false;
-    }
+    const bool blockNewNotes = (mods.isAnyModifierKeyDown() && !mods.isShiftDown()) || isOverlayBlockingKeys();
     bool handled = false;
     int qi = 0;
     std::for_each(kQwertyKeys.begin(), kQwertyKeys.end(), [&](int keyCode) {
-        const bool down = juce::KeyPress::isKeyCurrentlyDown(keyCode);
-        if (down != qwertyHeld_[static_cast<size_t>(qi)]) {
-            qwertyHeld_[static_cast<size_t>(qi)] = down;
-            if (down)
-                proc_.uiNoteOn(48 + qi, 104);
-            if (!down)
-                proc_.uiNoteOff(48 + qi);
+        const size_t idx = static_cast<size_t>(qi++);
+        const bool down = isKeyDown(keyCode);
+        if (qwertyHeld_[idx] && !down) {
+            qwertyHeld_[idx] = false;
+            proc_.uiNoteOff(48 + static_cast<int>(idx));
+            handled = true;
+            return;
+        }
+        if (!qwertyHeld_[idx] && down && !blockNewNotes) {
+            qwertyHeld_[idx] = true;
+            proc_.uiNoteOn(48 + static_cast<int>(idx), 104);
             handled = true;
         }
-        ++qi;
     });
     if (handled)
         repaint();
     return handled;
 }
 
+bool OpenAmNl3Editor::keyStateChanged(bool)
+{
+    return syncQwertyState([](int keyCode) { return juce::KeyPress::isKeyCurrentlyDown(keyCode); },
+                           juce::ModifierKeys::getCurrentModifiersRealtime());
+}
+
 void OpenAmNl3Editor::focusLost(FocusChangeType)
 {
-    if (auditionActive_) {
-        auditionActive_ = false;
-        proc_.triggerAuditionNote(false, 60);
-    }
     releaseAllPerformanceInputs();
     repaint();
 }
@@ -2108,7 +2173,7 @@ void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
     case ACT_CLOCK_MENU:  showClockMenu(); return;
     case ACT_SOUND_EDIT:  setActivePage(1); setEditTab(2); return;
     case ACT_SYNTH_MENU:  showSynthMenu(); return;
-    case ACT_PANIC:       proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); return;
+    case ACT_PANIC:       releaseAllPerformanceInputs(); proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); return;
     case ACT_PAGE_FRONT:  setActivePage(0); return;
     case ACT_PAGE_EDIT:   setActivePage(1); return;
 
@@ -2162,7 +2227,7 @@ void OpenAmNl3Editor::handleButtonClick(const ButtonDef &b, bool shiftHeld)
         cycleParam(nl3::P_CHORD_MEM, 1);
         return;
     case ACT_KB_HOLD:
-        if (shiftHeld) { proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); return; }
+        if (shiftHeld) { releaseAllPerformanceInputs(); proc_.sendPanic(); showTransientLcd("MIDI Panic", "All Notes Off"); return; }
         cycleParam(nl3::P_KB_HOLD, 1);
         return;
     case ACT_GLIDE_MODE: cycleParam(nl3::P_GLIDE_MODE, 2); return;
@@ -2761,6 +2826,8 @@ void OpenAmNl3Editor::applyUiPreferencesFromSettings(const suite::ExtendedSettin
     if (settingsDialog_ != nullptr)
         settingsDialog_->setTheme(th);
 
+    if (kbChanged && !keyboardVisible_)
+        releaseAllPerformanceInputs();
     if (kbChanged || hoverChanged) {
         const float curScale = static_cast<float>(getWidth()) / static_cast<float>(nl3ui::PANEL_W);
         applyScalePreset(curScale);
@@ -2800,18 +2867,11 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
                 patchBrowser_->setCurrentPatchUri(rec.uri, false);
             repaint();
         };
-        cb.onAutoAudition = [this]() {
-            const uint64_t gen = ++auditionGen_;
-            if (auditionActive_)
-                proc_.triggerAuditionNote(false, 60);
-            proc_.triggerAuditionNote(true, 60);
-            auditionActive_ = true;
-            juce::Timer::callAfterDelay(280, [safe = juce::Component::SafePointer<OpenAmNl3Editor>(this), gen]() {
-                if (safe == nullptr || safe->auditionGen_ != gen)
-                    return;
-                safe->auditionActive_ = false;
-                safe->proc_.triggerAuditionNote(false, 60);
-            });
+        cb.onAutoAudition = [this]() { triggerBrowserAutoAuditionForTesting(); };
+        cb.onStopAudition = [this]() { stopBrowserAudition(); };
+        cb.onClose = [this]() {
+            stopBrowserAudition();
+            repaint();
         };
         cb.onSavePatch = [this](const juce::String &name, const juce::String &) {
             juce::String msg;
@@ -2885,6 +2945,8 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
     }
 
     const bool nextVis = !patchBrowser_->isVisible();
+    if (!nextVis)
+        stopBrowserAudition();
     if (nextVis) {
         proc_.syncPatchBankManager();
         patchBrowser_->reload();
@@ -2898,6 +2960,7 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
 
 void OpenAmNl3Editor::openExtendedSettingsOverlay()
 {
+    stopBrowserAudition();
     if (patchBrowser_ != nullptr)
         patchBrowser_->setVisible(false);
 
@@ -2960,6 +3023,7 @@ void OpenAmNl3Editor::setBrowserOverlayVisible(bool visible)
             openPatchBrowserOverlay();
         return;
     }
+    stopBrowserAudition();
     if (patchBrowser_ != nullptr)
         patchBrowser_->setVisible(false);
 }

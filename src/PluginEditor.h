@@ -46,6 +46,9 @@ public:
     void setDemoPulseLevels(float lfo1, float lfo2, float modEnv, float midiIn);
     void setDemoControllersForSnapshot(float pitch, float mod, uint64_t notesLo, uint64_t notesHi);
     void setBrowserOverlayVisible(bool visible);
+    bool isBrowserOverlayVisible() const noexcept;
+    void triggerBrowserAutoAuditionForTesting();
+    bool syncQwertyState(const std::function<bool(int)> &isKeyDown, juce::ModifierKeys mods);
     void setSettingsOverlayVisible(bool visible);
     juce::Point<float> panelPtToEditorPt(juce::Point<float> panelPx) const noexcept;
     void formatPitch7Seg(juce::String &out) const;
@@ -111,6 +114,9 @@ private:
     static int hitKeybedNote(juce::Point<float> pxPt, int &outVel) noexcept;
     static float modWheelFromY(float py) noexcept;
     static float pitchStickFromX(float pxX, bool fine) noexcept;
+    void stopBrowserAudition();
+    bool isTextEntryActive() const noexcept;
+    bool isOverlayBlockingKeys() const noexcept;
     void releaseAllPerformanceInputs();
     int resolveBaseEncoderParam(int encIdx) const noexcept;
     int resolveEncoderParam(int encIdx) const noexcept;
