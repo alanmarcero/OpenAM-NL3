@@ -13,7 +13,9 @@ constexpr int HW_CC_UNSET = -10000;
 
 juce::String sanitizeFileName(const juce::String &name)
 {
-    auto clean = juce::File::createLegalFileName(name.trim());
+    auto clean = juce::File::createLegalFileName(name.trim()).trimCharactersAtStart(" .").trimCharactersAtEnd(" .");
+    if (clean.length() > 64)
+        clean = clean.substring(0, 64).trimCharactersAtEnd(" .");
     return clean.isEmpty() ? juce::String("Untitled") : clean;
 }
 
@@ -42,8 +44,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl3Processor::createPa
                     return juce::String(nl3::formatParamValue(id, v ? 1 : 0, nullptr));
                 })
                 .withValueFromStringFunction([id](const juce::String &text) {
-                    return text.trim().equalsIgnoreCase(juce::String(nl3::formatParamValue(id, 1, nullptr)))
-                        || text.getIntValue() != 0;
+                    const auto t = text.trim();
+                    return t.equalsIgnoreCase(juce::String(nl3::formatParamValue(id, 1, nullptr)))
+                        || t.equalsIgnoreCase("on") || t.equalsIgnoreCase("true")
+                        || t.getIntValue() != 0;
                 });
             param = std::make_unique<juce::AudioParameterBool>(
                 juce::ParameterID{pid, 1}, pname, info.defVal != 0, attrs);
@@ -54,9 +58,33 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl3Processor::createPa
                 })
                 .withValueFromStringFunction([id, info](const juce::String &text) {
                     const auto trimmed = text.trim();
+                    int firstMatch = std::numeric_limits<int>::min();
+                    int lastMatch = std::numeric_limits<int>::min();
                     for (int v = info.minVal; v <= info.maxVal; ++v) {
-                        if (trimmed.equalsIgnoreCase(juce::String(nl3::formatParamValue(id, v, nullptr))))
-                            return v;
+                        if (trimmed.equalsIgnoreCase(juce::String(nl3::formatParamValue(id, v, nullptr)))) {
+                            if (firstMatch == std::numeric_limits<int>::min())
+                                firstMatch = v;
+                            lastMatch = v;
+                        }
+                    }
+                    if (firstMatch != std::numeric_limits<int>::min()) {
+                        if (firstMatch == lastMatch)
+                            return firstMatch;
+                        if (firstMatch == info.minVal)
+                            return info.minVal;
+                        if (lastMatch == info.maxVal)
+                            return info.maxVal;
+                        return firstMatch + (lastMatch - firstMatch + 1) / 2;
+                    }
+                    const bool isCenterAlias = trimmed.equalsIgnoreCase("c") || trimmed.equalsIgnoreCase("center");
+                    if (isCenterAlias) {
+                        if (nl3::isMorphParam(id) || id == nl3::P_MASTER_TUNE_SEMI || id == nl3::P_MASTER_TUNE_CENT)
+                            return 0;
+                        if (id == nl3::P_OSC2_COARSE || id == nl3::P_OSC2_FINE
+                            || id == nl3::P_OSC2_NOISE_TYPE || id == nl3::P_OSCMIX)
+                            return 64;
+                        if (id == nl3::P_OCTAVE_SHIFT)
+                            return 2;
                     }
                     const auto clean = trimmed.startsWith("+/-") ? trimmed.substring(3).trim() : trimmed;
                     const double num = clean.getDoubleValue();
@@ -231,6 +259,15 @@ OpenAmNl3Processor::OpenAmNl3Processor()
         lastHostVals_[idx] = def;
         hwCcOverride_[idx].store(HW_CC_UNSET, std::memory_order_relaxed);
     }
+    midiCc.onClearOverride = [this](const juce::String &pid) {
+        for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
+            if (paramIds_[static_cast<size_t>(id)] == pid) {
+                if (hwCcOverride_[static_cast<size_t>(id)].exchange(HW_CC_UNSET, std::memory_order_relaxed) != HW_CC_UNSET)
+                    programRevision_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        }
+    };
     for (auto &a : learnedChordPos_)
         a.store(0, std::memory_order_relaxed);
 

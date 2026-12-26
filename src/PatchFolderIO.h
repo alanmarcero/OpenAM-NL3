@@ -28,7 +28,13 @@ inline void open(const juce::File &folder)
 /* one sound into the folder (its bytes) */
 inline void put(const juce::File &folder, const juce::String &fileName, const juce::MemoryBlock &data, Result &r)
 {
-    auto f = folder.getChildFile(juce::File::createLegalFileName(fileName));
+    auto legal = juce::File::createLegalFileName(fileName.trim()).trimCharactersAtStart(" .").trimCharactersAtEnd(" .");
+    if (legal.isEmpty() || legal.startsWithChar('.')) {
+        const int dot = fileName.lastIndexOfChar('.');
+        const juce::String ext = dot >= 0 ? juce::File::createLegalFileName(fileName.substring(dot)) : juce::String();
+        legal = "Imported_Program" + ext;
+    }
+    auto f = folder.getChildFile(legal);
     if (f.existsAsFile()) {
         juce::MemoryBlock old;
         if (f.loadFileAsData(old) && old == data) {
@@ -60,7 +66,12 @@ inline Result importFiles(const juce::Array<juce::File> &files, const juce::File
             juce::ZipFile zip(f);
             auto dest = folder;
             if (zipToBank) {
-                dest = folder.getChildFile(juce::File::createLegalFileName(f.getFileNameWithoutExtension()));
+                auto bankDirName = juce::File::createLegalFileName(f.getFileNameWithoutExtension().trim())
+                                       .trimCharactersAtStart(" .")
+                                       .trimCharactersAtEnd(" .");
+                if (bankDirName.isEmpty())
+                    bankDirName = "Imported_Bank";
+                dest = folder.getChildFile(bankDirName);
                 dest.createDirectory();
             }
             for (int i = 0; i < zip.getNumEntries(); i++) {

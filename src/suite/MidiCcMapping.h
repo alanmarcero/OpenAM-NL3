@@ -42,12 +42,14 @@ public:
             auto *raw = state.getRawParameterValue(ranged->paramID);
             if (raw == nullptr)
                 continue;
-            auto entry = std::make_unique<Entry>(*ranged, *raw);
+            auto entry = std::make_unique<Entry>(*this, *ranged, *raw);
             byId_.emplace(ranged->paramID, entry.get());
             byRaw_.emplace(raw, entry.get());
             entries_.push_back(std::move(entry));
         }
     }
+
+    std::function<void(const juce::String &paramId)> onClearOverride;
 
     struct Entry;
 
@@ -198,13 +200,13 @@ public:
 
     std::uint32_t revision() const noexcept { return revision_.load(std::memory_order_relaxed); }
 
-    void clearOverride(juce::StringRef id) noexcept
+    void clearOverride(juce::StringRef id)
     {
         if (auto *entry = find(id))
             entry->clearOverride();
     }
 
-    void clearPerformance() noexcept
+    void clearPerformance()
     {
         for (const auto &entry : entries_)
             entry->clearOverride();
@@ -733,8 +735,8 @@ private:
 public:
     struct Entry final : juce::AudioProcessorParameter::Listener
     {
-        Entry(juce::RangedAudioParameter &param, const std::atomic<float> &host)
-            : parameter(param), raw(host)
+        Entry(MidiCcMapping &ownerRef, juce::RangedAudioParameter &param, const std::atomic<float> &host)
+            : owner(ownerRef), parameter(param), raw(host)
         {
             parameter.addListener(this);
         }
@@ -747,11 +749,19 @@ public:
                 clearOverride();
         }
 
-        void clearOverride() noexcept
+        void clearOverride()
         {
             auto previous = binding.load();
-            while (std::isfinite(previous.value)
-                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue})) {}
+            bool hadOverride = false;
+            while (std::isfinite(previous.value)) {
+                hadOverride = true;
+                if (binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue}))
+                    break;
+            }
+            if (hadOverride)
+                owner.revision_.fetch_add(1, std::memory_order_relaxed);
+            if (owner.onClearOverride)
+                owner.onClearOverride(parameter.paramID);
         }
 
         float effectiveValue() const noexcept
@@ -760,6 +770,7 @@ public:
             return std::isfinite(value) ? value : raw.load(std::memory_order_relaxed);
         }
 
+        MidiCcMapping &owner;
         juce::RangedAudioParameter &parameter;
         const std::atomic<float> &raw;
         std::atomic<Binding> binding{Binding{}};

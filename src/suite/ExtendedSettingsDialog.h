@@ -93,13 +93,18 @@ public:
         addAndMakeVisible(closeBtn_);
 
         tabs_.setTabBarDepth(28);
-        tabs_.addTab("Audio & Latency", juce::Colour(0xff1e222a), buildAudioTab(), true);
-        tabs_.addTab("MIDI & Macros", juce::Colour(0xff1e222a), buildMidiTab(), true);
-        tabs_.addTab("Tuning & Voice", juce::Colour(0xff1e222a), buildTuningTab(), true);
-        tabs_.addTab("Interface & HW", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
-        tabs_.addTab("Post-FX", juce::Colour(0xff1e222a), buildPostFxTab(), true);
-        tabs_.addTab("Guide", juce::Colour(0xff1e222a), buildGuideTab(), true);
+        rebuildTabs(0);
         addAndMakeVisible(tabs_);
+    }
+
+    const ExtendedSettings &currentSettings() const noexcept { return settings_; }
+
+    void setSettings(const ExtendedSettings &s)
+    {
+        const int curTab = std::max(0, tabs_.getCurrentTabIndex());
+        settings_ = s;
+        rebuildTabs(curTab);
+        repaint();
     }
 
     void setTheme(const ToolbarTheme &t)
@@ -158,6 +163,19 @@ private:
         bool menuGesture_ = false;
     };
 
+    void rebuildTabs(int keepTab)
+    {
+        tabs_.clearTabs();
+        tabs_.addTab("Audio & Latency", juce::Colour(0xff1e222a), buildAudioTab(), true);
+        tabs_.addTab("MIDI & Macros", juce::Colour(0xff1e222a), buildMidiTab(), true);
+        tabs_.addTab("Tuning & Voice", juce::Colour(0xff1e222a), buildTuningTab(), true);
+        tabs_.addTab("Interface & HW", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
+        tabs_.addTab("Post-FX", juce::Colour(0xff1e222a), buildPostFxTab(), true);
+        tabs_.addTab("Guide", juce::Colour(0xff1e222a), buildGuideTab(), true);
+        if (keepTab >= 0 && keepTab < tabs_.getNumTabs())
+            tabs_.setCurrentTabIndex(keepTab, false);
+    }
+
     void emitChange()
     {
         if (cb_.onSettingsChanged)
@@ -173,7 +191,7 @@ private:
             auto *tb = new NoMenuButton<juce::ToggleButton>(label);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->onClick = [tb, cbFn = std::move(fn)]() { cbFn(tb->getToggleState()); };
-            tb->setBounds(12, y, 280, 22);
+            tb->setBounds(12, y, 336, 22);
             page->addAndMakeVisible(tb);
             y += 26;
         };
@@ -326,7 +344,7 @@ private:
 
         auto *pcIgn = new NoMenuButton<juce::ToggleButton>("Ignore Incoming MIDI Program Changes");
         pcIgn->setToggleState(settings_.rt.ignoreProgramChange, juce::dontSendNotification);
-        pcIgn->setBounds(12, y, 300, 22);
+        pcIgn->setBounds(12, y, 340, 22);
         pcIgn->onClick = [this, pcIgn]() { settings_.rt.ignoreProgramChange = pcIgn->getToggleState(); emitChange(); };
         page->addAndMakeVisible(pcIgn);
         y += 26;
@@ -366,14 +384,14 @@ private:
 
         auto *susInv = new NoMenuButton<juce::ToggleButton>("Invert Sustain Pedal Polarity (CC 64)");
         susInv->setToggleState(settings_.rt.sustainInverted, juce::dontSendNotification);
-        susInv->setBounds(12, y, 280, 22);
+        susInv->setBounds(12, y, 340, 22);
         susInv->onClick = [this, susInv]() { settings_.rt.sustainInverted = susInv->getToggleState(); emitChange(); };
         page->addAndMakeVisible(susInv);
         y += 26;
 
-        auto *mpeOn = new NoMenuButton<juce::ToggleButton>("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
+        auto *mpeOn = new NoMenuButton<juce::ToggleButton>("Enable MPE (Per-Note Bend / CC74 / Pressure)");
         mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
-        mpeOn->setBounds(12, y, 330, 22);
+        mpeOn->setBounds(12, y, 344, 22);
         mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
         page->addAndMakeVisible(mpeOn);
         y += 28;
@@ -558,11 +576,12 @@ private:
     {
         auto *page = new juce::Component();
         int y = 10;
+        const int toggleW = hwInfo_.isHardwareEmulator ? 342 : 520;
 
         auto addToggle = [&](const juce::String &txt, bool val, std::function<void(bool)> fn) {
             auto *tb = new NoMenuButton<juce::ToggleButton>(txt);
             tb->setToggleState(val, juce::dontSendNotification);
-            tb->setBounds(12, y, 330, 22);
+            tb->setBounds(12, y, toggleW, 22);
             tb->onClick = [tb, cbFn = std::move(fn)]() { cbFn(tb->getToggleState()); };
             page->addAndMakeVisible(tb);
             y += 26;

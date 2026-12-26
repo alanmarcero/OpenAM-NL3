@@ -61,6 +61,8 @@ public:
     bool isTooltipsEnabled() const noexcept { return tooltipsEnabled_; }
     bool hasActiveTooltipWindow() const noexcept { return tooltipWindow_ != nullptr; }
     nl3ui::EditViewsPanel &editPanel() noexcept { return editViews_; }
+    suite::PatchBrowserComponent *patchBrowserForTesting() noexcept { return patchBrowser_.get(); }
+    suite::ExtendedSettingsDialog *settingsDialogForTesting() noexcept { return settingsDialog_.get(); }
     std::vector<int> collectFrontReachableParamIds() const;
 
 private:
