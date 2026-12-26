@@ -986,8 +986,10 @@ void EditViewsPanel::mouseDrag(const juce::MouseEvent &e)
     repaint();
 }
 
-void EditViewsPanel::mouseUp(const juce::MouseEvent &)
+void EditViewsPanel::mouseUp(const juce::MouseEvent &e)
 {
+    if (draggingCtrl_ >= 0 && e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown())
+        return;
     if (gestureOpen_ && activeParamGesture_ >= 0) {
         if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(activeParamGesture_)))
             param->endChangeGesture();

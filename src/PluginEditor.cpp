@@ -143,16 +143,22 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
         auto s = proc_.getExtendedSettings();
         s.rt.masterVolumeDb = db;
         proc_.applyExtendedSettings(s);
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+            settingsDialog_->setSettings(s);
     };
     tbCb.onLimiterModeChanged = [this](int mode) {
         auto s = proc_.getExtendedSettings();
         s.rt.limiterMode = mode;
         proc_.applyExtendedSettings(s);
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+            settingsDialog_->setSettings(s);
     };
     tbCb.onMasterLockToggled = [this](bool locked) {
         auto s = proc_.getExtendedSettings();
         s.rt.lockMasterSection = locked;
         proc_.applyExtendedSettings(s);
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+            settingsDialog_->setSettings(s);
     };
     tbCb.onTogglePostFx = [this]() {
         auto s = proc_.getExtendedSettings();
@@ -160,6 +166,8 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
         proc_.applyExtendedSettings(s);
         if (suiteToolbar_ != nullptr)
             suiteToolbar_->setPostFxActive(s.rt.postFx.enabled);
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+            settingsDialog_->setSettings(s);
     };
     tbCb.onZoomSelected = [this](float sc) { applyScalePreset(sc); };
     tbCb.onToggleKeyboard = [this]() {
@@ -167,6 +175,8 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
         s.keyboardVisible = !s.keyboardVisible;
         proc_.applyExtendedSettings(s);
         applyUiPreferencesFromSettings(s);
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+            settingsDialog_->setSettings(s);
     };
     tbCb.onOpenSettings = [this]() { openExtendedSettingsOverlay(); };
     tbCb.onRenderWav = [this]() { return proc_.renderPreviewWav(); };
@@ -2072,6 +2082,8 @@ bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
 {
     if (key.isKeyCode(juce::KeyPress::escapeKey)) {
         if (isBrowserOverlayVisible()) {
+            if (patchBrowser_ != nullptr)
+                return patchBrowser_->handleEscapeAction();
             setBrowserOverlayVisible(false);
             return true;
         }
@@ -2914,8 +2926,9 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
                 });
         };
         cb.onExportSyx = [this]() {
+            const auto stem = suite::WavDragButton::sanitizeStem(proc_.getCurrentProgramDisplayName(), "Program");
             suiteFileChooser_ = std::make_unique<juce::FileChooser>("Export Program SysEx (.syx)",
-                proc_.sysexExportFolder().getChildFile(proc_.getCurrentProgramDisplayName() + ".syx"), "*.syx");
+                proc_.sysexExportFolder().getChildFile(stem + ".syx"), "*.syx");
             juce::Component::SafePointer<OpenAmNl3Editor> safe(this);
             suiteFileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                 [safe](const juce::FileChooser &fc) {
@@ -2927,8 +2940,9 @@ void OpenAmNl3Editor::openPatchBrowserOverlay()
                 });
         };
         cb.onExportZip = [this]() {
+            const auto stem = suite::WavDragButton::sanitizeStem(proc_.getCurrentProgramDisplayName(), "Program");
             suiteFileChooser_ = std::make_unique<juce::FileChooser>("Export Portable Pack (.zip)",
-                proc_.programFolder().getChildFile(proc_.getCurrentProgramDisplayName() + ".zip"), "*.zip");
+                proc_.programFolder().getChildFile(stem + ".zip"), "*.zip");
             juce::Component::SafePointer<OpenAmNl3Editor> safe(this);
             suiteFileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                 [safe](const juce::FileChooser &fc) {
@@ -2966,6 +2980,14 @@ void OpenAmNl3Editor::openExtendedSettingsOverlay()
 
     if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
         settingsDialog_->setVisible(false);
+        return;
+    }
+    if (settingsDialog_ != nullptr) {
+        settingsDialog_->setSettings(proc_.getExtendedSettings());
+        settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed));
+        settingsDialog_->setVisible(true);
+        resized();
+        settingsDialog_->toFront(true);
         return;
     }
 

@@ -1005,6 +1005,253 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         wavFile.deleteFile();
         midFile.deleteFile();
     }
+
+    // 10. Wave 3: All-220-Parameter Text Round-Trip + Bare Input, CC Override Reset at Default,
+    //     ExtendedSettingsDialog Reopen Sync & Clipping Check, Adversarial Filenames, and Rapid Stress
+    {
+        // 10a. 100% of all 220 AudioProcessorParameters round-trip getValueForText(getText(norm))
+        const auto &allParams = proc.getParameters();
+        check(static_cast<int>(allParams.size()) == nl3::N_TOTAL_PARAMS,
+              "Expected 220 parameters, got " + juce::String(static_cast<int>(allParams.size())));
+        int rtFailures = 0;
+        for (auto *p : allParams) {
+            const int steps = p->getNumSteps();
+            const float stepTol = (steps > 1 && steps < 10000)
+                                      ? (1.5f / static_cast<float>(steps - 1))
+                                      : 0.025f;
+            const float probes[6] = {0.0f, p->getDefaultValue(), 0.25f, 0.5f, 0.75f, 1.0f};
+            for (float norm : probes) {
+                const auto txt = p->getText(norm, 64);
+                const float rt = p->getValueForText(txt);
+                const auto rtTxt = p->getText(rt, 64);
+                if (rtTxt != txt && std::abs(rt - norm) > stepTol) {
+                    ++rtFailures;
+                    if (rtFailures <= 5) {
+                        std::cerr << "  Round-trip mismatch on " << p->getName(64)
+                                  << " norm=" << norm << " txt='" << txt
+                                  << "' rt=" << rt << " rtTxt='" << rtTxt << "'\n";
+                    }
+                }
+            }
+        }
+        check(rtFailures == 0, "All 220 parameters round-trip getValueForText(getText(norm)) ("
+                                   + juce::String(rtFailures) + " mismatches)");
+
+        // Bare unitless text parsing ("0", "-6", "+12", "50", "C")
+        check(proc.midiCc.applyTextValue("aenv_sus", "0")
+                  && proc.getEffectiveParamValue(nl3::P_AENV_SUS) == 127,
+              "Bare '0' on dB sustain aenv_sus resolves to 0.0dB unity (127), never -Inf");
+        check(proc.midiCc.applyTextValue("fenv_sus", "-6")
+                  && proc.getEffectiveParamValue(nl3::P_FENV_SUS) > 70
+                  && proc.getEffectiveParamValue(nl3::P_FENV_SUS) < 127,
+              "Bare '-6' on dB sustain fenv_sus resolves near -6.0dB");
+        check(proc.midiCc.applyTextValue("osc2_coarse", "0")
+                  && proc.getEffectiveParamValue(nl3::P_OSC2_COARSE) == 64
+                  && proc.midiCc.applyTextValue("osc2_coarse", "-6")
+                  && proc.getEffectiveParamValue(nl3::P_OSC2_COARSE) == 58
+                  && proc.midiCc.applyTextValue("osc2_coarse", "+12")
+                  && proc.getEffectiveParamValue(nl3::P_OSC2_COARSE) == 76
+                  && proc.midiCc.applyTextValue("osc2_coarse", "C")
+                  && proc.getEffectiveParamValue(nl3::P_OSC2_COARSE) == 64,
+              "osc2_coarse bare '0', '-6', '+12', and 'C' parse cleanly");
+        check(proc.midiCc.applyTextValue("osc2_fine", "C")
+                  && proc.getEffectiveParamValue(nl3::P_OSC2_FINE) == 64,
+              "osc2_fine 'C' centers to +0.0c (64)");
+        const int morphWhlCut = nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_FILT_FREQ1);
+        check(proc.midiCc.applyTextValue("m_whl_filt_freq1", "-6")
+                  && proc.getEffectiveParamValue(morphWhlCut) == -6
+                  && proc.midiCc.applyTextValue("m_whl_filt_freq1", "+12")
+                  && proc.getEffectiveParamValue(morphWhlCut) == 12
+                  && proc.midiCc.applyTextValue("m_whl_filt_freq1", "50")
+                  && proc.getEffectiveParamValue(morphWhlCut) == 50
+                  && proc.midiCc.applyTextValue("m_whl_filt_freq1", "0")
+                  && proc.getEffectiveParamValue(morphWhlCut) == 0
+                  && proc.midiCc.applyTextValue("m_whl_filt_freq1", "C")
+                  && proc.getEffectiveParamValue(morphWhlCut) == 0,
+              "Bipolar morph bare '-6', '+12', '50', '0', and 'C' parse cleanly");
+        check(proc.midiCc.applyTextValue("octave_shift", "C")
+                  && proc.getEffectiveParamValue(nl3::P_OCTAVE_SHIFT) == 2
+                  && proc.midiCc.applyTextValue("master_tune_semi", "C")
+                  && proc.getEffectiveParamValue(nl3::P_MASTER_TUNE_SEMI) == 0
+                  && proc.midiCc.applyTextValue("master_tune_cent", "C")
+                  && proc.getEffectiveParamValue(nl3::P_MASTER_TUNE_CENT) == 0
+                  && proc.midiCc.applyTextValue("osc2_noise_type", "C")
+                  && proc.getEffectiveParamValue(nl3::P_OSC2_NOISE_TYPE) == 64
+                  && proc.midiCc.applyTextValue("nl2_spread", "50")
+                  && proc.getEffectiveParamValue(nl3::P_NL2_SPREAD) == 50,
+              "Center aliases ('C') and percentage bare '50' parse cleanly");
+
+        // 10b. "Reset to Default" clears BOTH user-mapped CC override and hardware CC 74 override
+        //      even when the underlying APVTS parameter is ALREADY at its default value!
+        proc.prepareToPlay(48000.0, 256);
+        proc.loadSoundInit();
+        const int defCut = nl3::getParamInfo(nl3::P_FILT_FREQ1).defVal;
+        proc.setParamFromUi(nl3::P_FILT_FREQ1, defCut);
+        juce::AudioBuffer<float> ccAudio(2, 256);
+        juce::MidiBuffer ccMidi;
+        proc.processBlock(ccAudio, ccMidi);
+
+        // User-mapped CC 105 -> filt_freq1 while APVTS is already at defCut
+        proc.midiCc.assignCc("filt_freq1", 105);
+        ccMidi.addEvent(juce::MidiMessage::controllerEvent(1, 105, 25), 0);
+        proc.processBlock(ccAudio, ccMidi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 25,
+              "Mapped CC 105 overrides filt_freq1 to 25 while APVTS stays at default");
+        proc.midiCc.resetParamToDefault("filt_freq1");
+        ccMidi.clear();
+        proc.processBlock(ccAudio, ccMidi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == defCut,
+              "Reset to Default clears mapped CC 105 override when APVTS already equals default");
+        proc.midiCc.assignCc("filt_freq1", -1);
+
+        // Hardware CC 74 -> filt_freq1 (hwCcOverride_) while APVTS is already at defCut
+        ccMidi.clear();
+        ccMidi.addEvent(juce::MidiMessage::controllerEvent(1, 74, 30), 0);
+        proc.processBlock(ccAudio, ccMidi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 30,
+              "Hardware CC 74 overrides filt_freq1 to 30 while APVTS stays at default");
+        proc.midiCc.resetParamToDefault("filt_freq1");
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == defCut,
+              "Reset to Default immediately clears hardware CC 74 override on UI thread");
+        ccMidi.clear();
+        proc.processBlock(ccAudio, ccMidi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == defCut,
+              "Reset to Default keeps hardware CC 74 override cleared across processBlock");
+
+        // 10c. ExtendedSettingsDialog reopen sync & Interface & HW toggle width check
+        const auto savedExt = proc.getExtendedSettings();
+        ed.setSettingsOverlayVisible(true);
+        ed.setSettingsOverlayVisible(false);
+        auto modExt = savedExt;
+        modExt.rt.limiterMode = 2;
+        modExt.rt.postFx.enabled = !savedExt.rt.postFx.enabled;
+        modExt.qwertyCaptureEnabled = true;
+        proc.applyExtendedSettings(modExt);
+        ed.setSettingsOverlayVisible(true);
+        auto *dlg = ed.settingsDialogForTesting();
+        check(dlg != nullptr
+                  && dlg->currentSettings().rt.limiterMode == 2
+                  && dlg->currentSettings().rt.postFx.enabled == modExt.rt.postFx.enabled
+                  && dlg->currentSettings().qwertyCaptureEnabled,
+              "Reopening ExtendedSettingsDialog refreshes live state changed while hidden");
+        int narrowInterfaceToggles = 0;
+        if (dlg != nullptr) {
+            std::function<void(juce::Component &)> checkTab3 = [&](juce::Component &c) {
+                if (auto *tabs = dynamic_cast<juce::TabbedComponent *>(&c)) {
+                    if (tabs->getNumTabs() > 3) {
+                        if (auto *iface = tabs->getTabContentComponent(3)) {
+                            for (auto *ch : iface->getChildren()) {
+                                if (dynamic_cast<juce::ToggleButton *>(ch) != nullptr && ch->getWidth() < 500)
+                                    ++narrowInterfaceToggles;
+                            }
+                        }
+                    }
+                    return;
+                }
+                for (auto *ch : c.getChildren())
+                    checkTab3(*ch);
+            };
+            checkTab3(*dlg);
+        }
+        check(narrowInterfaceToggles == 0,
+              "Interface & HW toggles are wide enough (>= 500 px) to avoid clipping 56-char labels");
+        ed.setSettingsOverlayVisible(false);
+        proc.applyExtendedSettings(savedExt);
+
+        // 10d. Adversarial patch/bank/export filenames + Patch Browser 0-results & two-stage Esc
+        const juce::File advDir = tmpRoot.getChildFile("Wave3AdvPrograms");
+        proc.setTestProgramFolder(advDir);
+        const juce::String long64 = juce::String::repeatedString("N", 80);
+        const juce::StringArray advNames = {
+            "   ",
+            long64,
+            "Lead / Bass : * ? \"A>B\"",
+            ": * ? / \\ \" < > | ..."
+        };
+        juce::AudioBuffer<float> tinyWav(2, 512);
+        tinyWav.clear();
+        juce::MidiMessageSequence tinySeq;
+        tinySeq.addEvent(juce::MidiMessage::noteOn(1, 60, juce::uint8(100)), 0.0);
+        tinySeq.addEvent(juce::MidiMessage::noteOff(1, 60), 120.0);
+        for (const auto &nm : advNames) {
+            juce::String outMsg;
+            check(proc.writeCurrentProgram(nm, 0, true, outMsg),
+                  "writeCurrentProgram handles adversarial name: '" + nm + "'");
+            check(proc.createUserBankFolder(nm),
+                  "createUserBankFolder handles adversarial name: '" + nm + "'");
+            const auto wf = suite::WavDragButton::writeTempWav(nm, tinyWav, 44100.0);
+            const auto mf = suite::MidiDragButton::writeTempMidi(nm, tinySeq, 120.0);
+            check(wf.existsAsFile() && wf.getSize() > 44 && wf.getFileNameWithoutExtension().length() <= 64,
+                  "writeTempWav sanitizes adversarial name cleanly");
+            check(mf.existsAsFile() && mf.getSize() > 14 && mf.getFileNameWithoutExtension().length() <= 64,
+                  "writeTempMidi sanitizes adversarial name cleanly");
+            wf.deleteFile();
+            mf.deleteFile();
+        }
+        proc.setTestProgramFolder(tmpRoot.getChildFile("Programs"));
+
+        ed.setBrowserOverlayVisible(true);
+        auto *pb = ed.patchBrowserForTesting();
+        check(pb != nullptr && !pb->filteredPatches().empty(), "Patch Browser initially lists patches");
+        if (pb != nullptr) {
+            pb->setSearchText("zzzz_no_such_nl3_patch_999");
+            check(pb->filteredPatches().empty(), "Unmatched search yields 0 patches");
+            {
+                juce::Image zeroImg(juce::Image::ARGB, std::max(1, ed.getWidth()), std::max(1, ed.getHeight()), true);
+                juce::Graphics zg(zeroImg);
+                ed.paintEntireComponent(zg, false);
+            }
+            check(ed.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))
+                      && ed.isBrowserOverlayVisible()
+                      && pb->searchText().isEmpty()
+                      && !pb->filteredPatches().empty(),
+                  "First Escape clears non-empty Patch Browser search while keeping browser open");
+            check(ed.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))
+                      && !ed.isBrowserOverlayVisible(),
+                  "Second Escape closes Patch Browser");
+        }
+
+        // 10e. Rapid resize + FRONT/3 EDIT views + Browser/Settings toggles + concurrent audio/MIDI CC stress
+        bool finiteOk = true;
+        const float stressScales[4] = {0.40f, 0.75f, 1.00f, 1.35f};
+        for (int iter = 0; iter < 16; ++iter) {
+            const float sc = stressScales[iter % 4];
+            ed.setSize(static_cast<int>(std::round(nl3ui::PANEL_W * sc)), ed.totalHeightForScale(sc));
+            ed.setActivePage((iter % 4 == 0) ? 0 : 1);
+            if (iter % 4 != 0)
+                ed.setEditTab((iter - 1) % 3);
+            ed.setBrowserOverlayVisible(iter % 5 == 1);
+            ed.setSettingsOverlayVisible(iter % 5 == 3);
+
+            juce::MidiBuffer stressMidi;
+            const int note = 48 + (iter % 24);
+            stressMidi.addEvent(juce::MidiMessage::noteOn(1, note, juce::uint8(96)), 0);
+            stressMidi.addEvent(juce::MidiMessage::controllerEvent(1, 1, (iter * 19) & 127), 16);
+            stressMidi.addEvent(juce::MidiMessage::controllerEvent(1, 74, (iter * 23) & 127), 32);
+            stressMidi.addEvent(juce::MidiMessage::noteOff(1, note), 200);
+            ccAudio.clear();
+            proc.processBlock(ccAudio, stressMidi);
+            for (int ch = 0; ch < ccAudio.getNumChannels(); ++ch) {
+                const float *rd = ccAudio.getReadPointer(ch);
+                for (int s = 0; s < ccAudio.getNumSamples(); ++s) {
+                    if (!std::isfinite(rd[s]))
+                        finiteOk = false;
+                }
+            }
+            juce::Image frame(juce::Image::ARGB, std::max(1, ed.getWidth()), std::max(1, ed.getHeight()), true);
+            juce::Graphics fg(frame);
+            ed.paintEntireComponent(fg, false);
+        }
+        ed.setBrowserOverlayVisible(false);
+        ed.setSettingsOverlayVisible(false);
+        ed.setActivePage(0);
+        ed.setSize(nl3ui::PANEL_W, ed.totalHeightForScale(1.0f));
+        proc.sendPanic();
+        ccMidi.clear();
+        proc.processBlock(ccAudio, ccMidi);
+        check(finiteOk && proc.getTelemetry().heldNotesLo == 0 && proc.getTelemetry().heldNotesHi == 0,
+              "Rapid resize + view/overlay switching + concurrent audio/MIDI CC stress stays finite and releases all notes");
+    }
 }
 
 // Returns the output peak of numBlocks blocks. The first block gets first.
