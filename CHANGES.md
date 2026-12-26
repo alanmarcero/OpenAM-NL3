@@ -2,6 +2,11 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## 0.3.6
+- Widened the `OSC 2` `Modulator` pill under the Pitch 7-segment display so the full label renders without truncation, and fixed LCD/7-segment dirty repaint bounds and EDIT-view knob drag scaling.
+- Direct value entry round-trips all 220 parameters (including `C` center input), and resetting to default clears both mapped and hardware-chart MIDI CC overrides.
+- Synchronized `Show Tooltips` and Extended Settings on reopen, added two-stage `Esc` search clearing in the Patch Browser, and stopped browser audition notes on close.
+
 ## [0.3.5] - 2026-12-25
 
 - Extended Settings Realtime Quality and Offline Render Quality offer Auto (Panel Quality), 1x Low-Latency and 2x High Quality without an unused 4x option, defaulting to Auto and migrating saved version 1 sessions so the panel Quality switch controls 1x and 2x oversampling.
