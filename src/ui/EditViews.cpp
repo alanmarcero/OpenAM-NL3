@@ -87,6 +87,24 @@ EditViewsPanel::EditViewsPanel(OpenAmNl3Processor &proc,
     rebuildLayout();
 }
 
+EditViewsPanel::~EditViewsPanel()
+{
+    if (gestureOpen_ && activeParamGesture_ >= 0) {
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(activeParamGesture_)))
+            param->endChangeGesture();
+    }
+    gestureOpen_ = false;
+    activeParamGesture_ = -1;
+}
+
+void EditViewsPanel::setTooltipsEnabled(bool enabled)
+{
+    tooltipsEnabled_ = enabled;
+    if (!tooltipsEnabled_)
+        setTooltip({});
+    repaint();
+}
+
 void EditViewsPanel::setActiveTab(int tabIndex)
 {
     const int next = std::clamp(tabIndex, 0, 2);
@@ -822,10 +840,11 @@ void EditViewsPanel::mouseMove(const juce::MouseEvent &e)
     if (hc != hoveredCtrl_ || ha != hoveredAction_) {
         hoveredCtrl_ = hc;
         hoveredAction_ = ha;
-        if (tooltipsEnabled_ && hc >= 0 && controls_[static_cast<size_t>(hc)].paramId >= 0)
-            setTooltip(tooltipForParam(controls_[static_cast<size_t>(hc)].paramId));
-        if (!tooltipsEnabled_ || hc < 0)
-            setTooltip({});
+        const int pid = (hc >= 0) ? controls_[static_cast<size_t>(hc)].paramId : -1;
+        const juce::String tip = (pid >= 0) ? tooltipForParam(pid) : juce::String{};
+        setTooltip(tooltipsEnabled_ ? tip : juce::String{});
+        if (onHoverParam_)
+            onHoverParam_(pid, tip);
         repaint();
     }
 }
@@ -834,6 +853,9 @@ void EditViewsPanel::mouseExit(const juce::MouseEvent &)
 {
     hoveredCtrl_ = -1;
     hoveredAction_ = -1;
+    setTooltip({});
+    if (onHoverParam_)
+        onHoverParam_(-1, {});
     repaint();
 }
 
@@ -888,11 +910,12 @@ void EditViewsPanel::mouseDown(const juce::MouseEvent &e)
         const int cur = proc_.getCurrentCategory();
         for (int i = 0; i < nl3::N_CATEGORIES; ++i)
             menu.addItem(i + 1, nl3::CATEGORY_NAMES[i], true, i == cur);
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-            [this](int sel) {
-                if (sel > 0 && sel <= nl3::N_CATEGORIES) {
-                    proc_.setCurrentNameAndCategory(proc_.getCurrentProgramDisplayName(), sel - 1);
-                    repaint();
+        const auto targetArea = localAreaToGlobal(c.bounds.toNearestInt());
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(targetArea),
+            [safe = juce::Component::SafePointer<EditViewsPanel>(this)](int sel) {
+                if (safe != nullptr && sel > 0 && sel <= nl3::N_CATEGORIES) {
+                    safe->proc_.setCurrentNameAndCategory(safe->proc_.getCurrentProgramDisplayName(), sel - 1);
+                    safe->repaint();
                 }
             });
         return;
@@ -941,8 +964,7 @@ void EditViewsPanel::mouseDrag(const juce::MouseEvent &e)
     const auto info = nl3::getParamInfo(c.paramId);
     const float span = static_cast<float>(std::max(1, info.maxVal - info.minVal));
     const bool fine = e.mods.isShiftDown() || e.mods.isCommandDown();
-    const float scale = std::max(0.5f, static_cast<float>(getHeight()) / 640.0f);
-    const float dy = (dragStartY_ - e.position.y) / scale;
+    const float dy = dragStartY_ - e.position.y;
     const float pxPerFull = fine ? 360.0f : 110.0f;
     const int delta = static_cast<int>(std::lround((dy / pxPerFull) * span));
     const int next = std::clamp(dragStartVal_ + delta, info.minVal, info.maxVal);
@@ -959,6 +981,8 @@ void EditViewsPanel::mouseDrag(const juce::MouseEvent &e)
     const auto snap = proc_.getCurrentProgramSnapshot();
     if (lcdNotify_)
         lcdNotify_(nl3::paramDisplayName(c.paramId), nl3::formatParamValue(c.paramId, next, &snap));
+    if (onHoverParam_)
+        onHoverParam_(c.paramId, {});
     repaint();
 }
 
@@ -967,6 +991,7 @@ void EditViewsPanel::mouseUp(const juce::MouseEvent &)
     if (gestureOpen_ && activeParamGesture_ >= 0) {
         if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(activeParamGesture_)))
             param->endChangeGesture();
+        proc_.recordUndoSnapshot(proc_.paramIdAt(activeParamGesture_));
     }
     gestureOpen_ = false;
     activeParamGesture_ = -1;
