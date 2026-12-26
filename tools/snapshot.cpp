@@ -184,6 +184,60 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         auto *filtMode = proc.apvts.getParameter("filt_mode");
         check(filtMode != nullptr && filtMode->getValueForText("Multi") == 1.0f && filtMode->getValueForText("Single") == 0.0f,
               "Switch parameters must parse their mode names");
+
+        // ATC1-c11: Enter Value formatted text round-trip & bipolar +0 Value menu stops + TooltipWindow sync.
+        proc.setParamFromUi(nl3::P_OSC2_COARSE, 64);
+        check(proc.midiCc.formattedValueText("osc2_coarse") == "+0 st",
+              "Enter Value prefills '+0 st' for osc2_coarse at 64");
+        check(proc.midiCc.applyTextValue("osc2_coarse", "12") && proc.getEffectiveParamValue(nl3::P_OSC2_COARSE) == 76,
+              "Entering '12' on osc2_coarse sets +12 st (raw 76)");
+        check(proc.midiCc.applyTextValue("osc2_coarse", "0") && proc.getEffectiveParamValue(nl3::P_OSC2_COARSE) == 64,
+              "Entering '0' on osc2_coarse sets +0 st (raw 64)");
+        check(proc.midiCc.applyTextValue("osc2_fine", "0") && proc.getEffectiveParamValue(nl3::P_OSC2_FINE) == 64,
+              "Entering '0' on osc2_fine sets +0.0c (raw 64)");
+        check(proc.midiCc.applyTextValue("lfo1_amt", "5.0") && proc.getEffectiveParamValue(nl3::P_LFO1_AMT) == 64,
+              "Entering '5.0' on lfo1_amt sets ~5.03 (raw 64)");
+        check(proc.midiCc.applyTextValue("m_whl_filt_freq1", "+46")
+                  && proc.getEffectiveParamValue(nl3::morphParamId(nl3::MORPH_WHEEL, nl3::MS_FILT_FREQ1)) == 46,
+              "Entering '+46' on morph slot sets +46");
+
+        for (const char *bipId : {"osc2_coarse", "osc2_fine", "m_whl_filt_freq1", "master_tune_cent"}) {
+            juce::PopupMenu valMenu;
+            std::vector<float> vals;
+            proc.midiCc.addValueMenuItems(valMenu, bipId, vals);
+            const auto *bp = proc.apvts.getParameter(bipId);
+            const bool hasZero = bp != nullptr && std::any_of(vals.begin(), vals.end(), [bp](float n) {
+                const auto t = bp->getText(n, 32).trim();
+                return t == "+0 st" || t == "+0.0c" || t == "+0" || t == "+0c";
+            });
+            check(hasZero, juce::String("Bipolar Value menu includes +0 center stop for ") + bipId);
+        }
+
+        // TooltipWindow toggling via ExtendedSettingsDialog synchronizes editor, TooltipWindow, and EditViewsPanel.
+        juce::ToggleButton *showTipsBtn = nullptr;
+        std::function<void(juce::Component &)> findShowTips = [&](juce::Component &c) {
+            if (auto *tb = dynamic_cast<juce::ToggleButton *>(&c); tb != nullptr && tb->getButtonText() == "Show Tooltips")
+                showTipsBtn = tb;
+            if (auto *tabs = dynamic_cast<juce::TabbedComponent *>(&c)) {
+                for (int i = 0; i < tabs->getNumTabs(); ++i)
+                    findShowTips(*tabs->getTabContentComponent(i));
+                return;
+            }
+            for (auto *child : c.getChildren())
+                findShowTips(*child);
+        };
+        ed.setSettingsOverlayVisible(true);
+        findShowTips(ed);
+        check(showTipsBtn != nullptr, "ExtendedSettingsDialog exposes Show Tooltips toggle");
+        if (showTipsBtn != nullptr) {
+            showTipsBtn->setToggleState(false, juce::sendNotificationSync);
+            check(!ed.isTooltipsEnabled() && !ed.hasActiveTooltipWindow() && !ed.editPanel().tooltipsEnabled(),
+                  "Unchecking Show Tooltips destroys TooltipWindow and syncs EditViewsPanel");
+            showTipsBtn->setToggleState(true, juce::sendNotificationSync);
+            check(ed.isTooltipsEnabled() && ed.hasActiveTooltipWindow() && ed.editPanel().tooltipsEnabled(),
+                  "Re-checking Show Tooltips recreates TooltipWindow and syncs EditViewsPanel");
+        }
+        ed.setSettingsOverlayVisible(false);
     }
 
     // Shift+RUN opens the Arp edit view and keeps Arp clock sync (manual pp. 99, 101)
@@ -914,11 +968,15 @@ void runStuckNoteChecks(const juce::File &tmpRoot)
 
     // A host bypass drops MIDI. The note must still end.
     const float bypassPlayed = pumpPeak(proc, 20, on);
+    check(proc.getTelemetry().heldNotesLo != 0, "Held note bitmask is non-zero before host bypass");
     {
         juce::AudioBuffer<float> buf(2, 256);
         juce::MidiBuffer midi(off);
         proc.processBlockBypassed(buf, midi);
     }
+    const auto bypassTel = proc.getTelemetry();
+    check(bypassTel.heldNotesLo == 0 && bypassTel.heldNotesHi == 0 && bypassTel.activeLogicalNotes == 0,
+          "processBlockBypassed must clear UI held-note bitmasks and activeLogicalNotes immediately");
     pumpPeak(proc, 2 * 48000 / 256);
     const float bypassTail = pumpPeak(proc, 24000 / 256);
     std::printf("    note-off during a host bypass: played peak %.4f, tail peak %.6f\n", bypassPlayed, bypassTail);

@@ -55,6 +55,8 @@ public:
     static juce::Rectangle<float> pitchStickSlotPx() noexcept;
     static juce::Rectangle<float> modWheelSlotPx() noexcept;
     static juce::Point<float> keyCenterPx(int key0to48) noexcept;
+    bool isTooltipsEnabled() const noexcept { return tooltipsEnabled_; }
+    bool hasActiveTooltipWindow() const noexcept { return tooltipWindow_ != nullptr; }
     nl3ui::EditViewsPanel &editPanel() noexcept { return editViews_; }
     std::vector<int> collectFrontReachableParamIds() const;
 
@@ -103,6 +105,9 @@ private:
 
     juce::Point<float> panelPxFromEvent(const juce::MouseEvent &e) const noexcept;
     juce::Point<float> panelPosFromEvent(const juce::MouseEvent &e) const noexcept;
+    juce::Rectangle<int> panelMmToScreenRect(juce::Rectangle<float> mmRect) const;
+    juce::Rectangle<int> actionButtonScreenRect(int actionId) const;
+    void applyTooltipsEnabled(bool enabled, bool persistSettings);
     static int hitKeybedNote(juce::Point<float> pxPt, int &outVel) noexcept;
     static float modWheelFromY(float py) noexcept;
     static float pitchStickFromX(float pxX, bool fine) noexcept;

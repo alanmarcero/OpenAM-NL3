@@ -105,13 +105,7 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
       proc_(p),
       editViews_(p,
                  [this](const juce::String &l1, const juce::String &l2) { showTransientLcd(l1, l2); },
-                 [this]() {
-                     tooltipsEnabled_ = !tooltipsEnabled_;
-                     if (tooltipsEnabled_ && tooltipWindow_ == nullptr)
-                         tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
-                     if (!tooltipsEnabled_)
-                         tooltipWindow_.reset();
-                 })
+                 [this]() { applyTooltipsEnabled(editViews_.tooltipsEnabled(), true); })
 {
     setLookAndFeel(&look_);
     setTitle("OpenAM-NL3 Synthesizer");
@@ -120,13 +114,12 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
     const auto initExt = proc_.getExtendedSettings();
     qwertyCaptureEnabled_ = initExt.qwertyCaptureEnabled;
     scrollWheelEnabled_ = initExt.scrollWheelEnabled;
-    tooltipsEnabled_ = initExt.tooltipsEnabled;
     hoverBarEnabled_ = initExt.hoverBarEnabled;
     keyboardVisible_ = initExt.keyboardVisible;
     uiTheme_ = initExt.theme;
     setWantsKeyboardFocus(qwertyCaptureEnabled_);
-    if (tooltipsEnabled_)
-        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+    editViews_.setHoverCallback([this](int pid, const juce::String &desc) { updateHoverInfoForParam(pid, desc); });
+    applyTooltipsEnabled(initExt.tooltipsEnabled, false);
 
     buildControlDefs();
     editViews_.setOpaque(true);
@@ -186,6 +179,8 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
     suiteToolbar_->setPostFxActive(initExt.rt.postFx.enabled);
     suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
     suiteToolbar_->setPatchDisplay(proc_.getCurrentProgramDisplayName(), proc_.isPatchDirty());
+    suiteToolbar_->setUndoState(proc_.canUndo(), proc_.canRedo());
+    suiteToolbar_->setAbState(proc_.abActiveSlot());
 
     uiPage_ = std::clamp(proc_.uiPage.load(std::memory_order_relaxed), 0, 1);
     editViews_.setVisible(uiPage_ == 1);
@@ -210,12 +205,20 @@ OpenAmNl3Editor::OpenAmNl3Editor(OpenAmNl3Processor &p)
 
 OpenAmNl3Editor::~OpenAmNl3Editor()
 {
+    stopTimer();
+    suiteFileChooser_.reset();
+    if (gestureOpen_ && dragParamId_ >= 0) {
+        if (auto *param = proc_.apvts.getParameter(proc_.paramIdAt(dragParamId_)))
+            param->endChangeGesture();
+    }
+    gestureOpen_ = false;
     if (auditionActive_) {
         auditionActive_ = false;
         proc_.triggerAuditionNote(false, 60);
     }
     releaseAllPerformanceInputs();
-    stopTimer();
+    juce::PopupMenu::dismissAllActiveMenus();
+    tooltipWindow_.reset();
     setLookAndFeel(nullptr);
 }
 
@@ -1258,7 +1261,7 @@ void OpenAmNl3Editor::timerCallback()
                         const float r = 14.5f * enc.radiusScale;
                         repaintPanelMm({enc.centerMm.x - r, enc.centerMm.y - r, r * 2.0f, r * 2.0f});
                         if (pid == nl3::P_OSC2_COARSE || pid == nl3::P_OSC2_FINE)
-                            repaintPanelMm({205.0f, 66.0f, 30.0f, 18.0f});
+                            repaintPanelMm(PITCH_7SEG_MM.expanded(8.0f));
                         matched = true;
                         break;
                     }
@@ -1369,6 +1372,41 @@ juce::Point<float> OpenAmNl3Editor::panelPosFromEvent(const juce::MouseEvent &e)
 {
     const auto pxPt = panelPxFromEvent(e);
     return {pxPt.x / nl3ui::MM, pxPt.y / nl3ui::MM};
+}
+
+juce::Rectangle<int> OpenAmNl3Editor::panelMmToScreenRect(juce::Rectangle<float> mmRect) const
+{
+    const auto tl = panelPtToEditorPt({mmRect.getX() * nl3ui::MM, mmRect.getY() * nl3ui::MM});
+    const auto br = panelPtToEditorPt({mmRect.getRight() * nl3ui::MM, mmRect.getBottom() * nl3ui::MM});
+    return localAreaToGlobal(juce::Rectangle<float>(tl, br).toNearestInt());
+}
+
+juce::Rectangle<int> OpenAmNl3Editor::actionButtonScreenRect(int actionId) const
+{
+    for (const auto &b : buttons_) {
+        if (b.actionId == actionId)
+            return panelMmToScreenRect(nl3ui::buttonBoundsMm(b.centerMm, b.style));
+    }
+    return getScreenBounds();
+}
+
+void OpenAmNl3Editor::applyTooltipsEnabled(bool enabled, bool persistSettings)
+{
+    tooltipsEnabled_ = enabled;
+    if (tooltipsEnabled_ && tooltipWindow_ == nullptr)
+        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
+    if (!tooltipsEnabled_) {
+        tooltipWindow_.reset();
+        setTooltip({});
+    }
+    editViews_.setTooltipsEnabled(tooltipsEnabled_);
+    if (persistSettings) {
+        auto s = proc_.getExtendedSettings();
+        if (s.tooltipsEnabled != tooltipsEnabled_) {
+            s.tooltipsEnabled = tooltipsEnabled_;
+            proc_.applyExtendedSettings(s, false);
+        }
+    }
 }
 
 int OpenAmNl3Editor::resolveBaseEncoderParam(int encIdx) const noexcept
@@ -1819,15 +1857,15 @@ void OpenAmNl3Editor::mouseDrag(const juce::MouseEvent &e)
         const auto &enc = encoders_[static_cast<size_t>(dragIdx_)];
         const float r = 14.5f * enc.radiusScale;
         repaintPanelMm({enc.centerMm.x - r, enc.centerMm.y - r, r * 2.0f, r * 2.0f});
-        repaintPanelMm({144.0f, 6.0f, 84.0f, 34.0f}); // LCD
+        repaintPanelMm(LCD_BEZEL_MM.expanded(12.0f));
         if (dragParamId_ == nl3::P_OSC2_COARSE || dragParamId_ == nl3::P_OSC2_FINE)
-            repaintPanelMm({205.0f, 66.0f, 30.0f, 18.0f}); // Pitch 7-seg
+            repaintPanelMm(PITCH_7SEG_MM.expanded(8.0f));
         return;
     }
     if (dragKind_ == DragKind::TopKnob && dragIdx_ >= 0 && dragIdx_ < static_cast<int>(topKnobs_.size())) {
         const auto &k = topKnobs_[static_cast<size_t>(dragIdx_)];
         repaintPanelMm({k.centerMm.x - 12.0f, k.centerMm.y - 12.0f, 24.0f, 24.0f});
-        repaintPanelMm({144.0f, 6.0f, 84.0f, 34.0f}); // LCD
+        repaintPanelMm(LCD_BEZEL_MM.expanded(12.0f));
         return;
     }
     repaint();
@@ -2280,13 +2318,17 @@ void OpenAmNl3Editor::showProgramBrowserMenu()
         menu.addSubMenu(proc_.getBankName(b), bankSub, true, nullptr, b == curBank);
     }
 
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-        [this](int sel) {
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(panelMmToScreenRect(LCD_BEZEL_MM)),
+        [sp](int sel) {
+            if (sp == nullptr)
+                return;
             if (sel >= 10000) {
                 const int code = sel - 10000;
-                proc_.selectBankAndSlot(code / 256, code % 256);
-                lcdTempTicks_ = 0;
-                repaint();
+                sp->proc_.selectBankAndSlot(code / 256, code % 256);
+                sp->lcdTempTicks_ = 0;
+                sp->repaint();
             }
         });
 }
@@ -2312,12 +2354,13 @@ void OpenAmNl3Editor::showWriteDialog()
     w->toFront(true);
 
     juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
-    w->enterModalState(true, juce::ModalCallbackFunction::create([sp, w](int res) {
-        if (sp == nullptr || res <= 0)
+    juce::Component::SafePointer<juce::AlertWindow> safeW(w);
+    w->enterModalState(true, juce::ModalCallbackFunction::create([sp, safeW](int res) {
+        if (sp == nullptr || safeW == nullptr || res <= 0)
             return;
-        const juce::String name = w->getTextEditorContents("name").substring(0, 16);
+        const juce::String name = safeW->getTextEditorContents("name").substring(0, 16);
         int cat = sp->proc_.getCurrentCategory();
-        if (auto *cb = w->getComboBoxComponent("cat"))
+        if (auto *cb = safeW->getComboBoxComponent("cat"))
             cat = std::max(0, cb->getSelectedItemIndex());
         juce::String msg;
         sp->proc_.writeCurrentProgram(name.isEmpty() ? "Untitled" : name, cat, res == 1, msg);
@@ -2355,11 +2398,15 @@ void OpenAmNl3Editor::showInitMenu()
     menu.addItem(2, "FM Init (4-Op Dual Sine DFM + Env LFOs)");
     menu.addSeparator();
     menu.addItem(3, "Unlock All Locked Parameters");
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-        [this](int sel) {
-            if (sel == 1) { proc_.loadSoundInit(); showTransientLcd("Initialized", "Init sound"); repaint(); return; }
-            if (sel == 2) { proc_.loadFmInit(); showTransientLcd("Initialized", "Init FM sound"); repaint(); return; }
-            if (sel == 3) { proc_.midiCc.unlockAll(); showTransientLcd("Lock Param", "All Unlocked"); repaint(); }
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(actionButtonScreenRect(ACT_INIT)),
+        [sp](int sel) {
+            if (sp == nullptr)
+                return;
+            if (sel == 1) { sp->proc_.loadSoundInit(); sp->showTransientLcd("Initialized", "Init sound"); sp->repaint(); return; }
+            if (sel == 2) { sp->proc_.loadFmInit(); sp->showTransientLcd("Initialized", "Init FM sound"); sp->repaint(); return; }
+            if (sel == 3) { sp->proc_.midiCc.unlockAll(); sp->showTransientLcd("Lock Param", "All Unlocked"); sp->repaint(); }
         });
 }
 
@@ -2373,12 +2420,20 @@ void OpenAmNl3Editor::showClockMenu()
     menu.addSeparator();
     menu.addItem(3, "Clock Key Sync", true, ksync != 0);
     menu.addItem(4, "Open Global Clock / Arp View...");
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-        [this](int sel) {
-            if (sel == 1) { proc_.setParamFromUi(nl3::P_CLOCK_SOURCE, 0); repaint(); return; }
-            if (sel == 2) { proc_.setParamFromUi(nl3::P_CLOCK_SOURCE, 1); repaint(); return; }
-            if (sel == 3) { proc_.setParamFromUi(nl3::P_CLOCK_KEY_SYNC, proc_.getEffectiveParamValue(nl3::P_CLOCK_KEY_SYNC) ? 0 : 1); repaint(); return; }
-            if (sel == 4) { setActivePage(1); setEditTab(2); }
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(actionButtonScreenRect(ACT_CLOCK_MENU)),
+        [sp](int sel) {
+            if (sp == nullptr)
+                return;
+            if (sel == 1) { sp->proc_.setParamFromUi(nl3::P_CLOCK_SOURCE, 0); sp->repaint(); return; }
+            if (sel == 2) { sp->proc_.setParamFromUi(nl3::P_CLOCK_SOURCE, 1); sp->repaint(); return; }
+            if (sel == 3) {
+                sp->proc_.setParamFromUi(nl3::P_CLOCK_KEY_SYNC, sp->proc_.getEffectiveParamValue(nl3::P_CLOCK_KEY_SYNC) ? 0 : 1);
+                sp->repaint();
+                return;
+            }
+            if (sel == 4) { sp->setActivePage(1); sp->setEditTab(2); }
         });
 }
 
@@ -2397,18 +2452,20 @@ void OpenAmNl3Editor::showSynthMenu()
     menu.addSeparator();
     menu.addItem(6, "Tooltips Enabled", true, tooltipsEnabled_);
     menu.addItem(7, "Open Full Global Settings (EDIT View 3)...");
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-        [this](int sel) {
-            if (sel == 1) { proc_.setParamFromUi(nl3::P_QUALITY, 0); return; }
-            if (sel == 2) { proc_.setParamFromUi(nl3::P_QUALITY, 1); return; }
-            if (sel >= 3 && sel <= 5) { proc_.setParamFromUi(nl3::P_POLYPHONY, sel - 3); return; }
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(actionButtonScreenRect(ACT_SYNTH_MENU)),
+        [sp](int sel) {
+            if (sp == nullptr)
+                return;
+            if (sel == 1) { sp->proc_.setParamFromUi(nl3::P_QUALITY, 0); return; }
+            if (sel == 2) { sp->proc_.setParamFromUi(nl3::P_QUALITY, 1); return; }
+            if (sel >= 3 && sel <= 5) { sp->proc_.setParamFromUi(nl3::P_POLYPHONY, sel - 3); return; }
             if (sel == 6) {
-                tooltipsEnabled_ = !tooltipsEnabled_;
-                if (tooltipsEnabled_ && tooltipWindow_ == nullptr) tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
-                if (!tooltipsEnabled_) tooltipWindow_.reset();
+                sp->applyTooltipsEnabled(!sp->tooltipsEnabled_, true);
                 return;
             }
-            if (sel == 7) { setActivePage(1); setEditTab(2); }
+            if (sel == 7) { sp->setActivePage(1); sp->setEditTab(2); }
         });
 }
 
@@ -2433,25 +2490,28 @@ void OpenAmNl3Editor::showUnisonModelMenu(juce::Rectangle<int> at)
     menu.addSubMenu("Unison Body", bodySub);
     menu.addSubMenu("Unison Vintage", vintSub);
 
+    juce::Component::SafePointer<OpenAmNl3Editor> sp(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(at),
-        [this](int sel) {
-            if (sel <= 0)
+        [sp](int sel) {
+            if (sp == nullptr || sel <= 0)
                 return;
-            auto s = proc_.getExtendedSettings();
+            auto s = sp->proc_.getExtendedSettings();
             if (sel == 1 || sel == 2 || sel == 3) {
                 s.rt.unisonModel = (sel == 3) ? 0 : sel;
-                proc_.applyExtendedSettings(s);
-                showTransientLcd("Unison Model", s.rt.unisonModel == 1 ? "Analog 60%" : (s.rt.unisonModel == 2 ? "Analog Full" : "Classic"));
-            } else if (sel >= 10 && sel <= 14) {
-                s.rt.unisonBody = static_cast<float>(sel - 10) * 0.25f;
-                proc_.applyExtendedSettings(s);
-                showTransientLcd("Unison Body", juce::String((sel - 10) * 25) + "%");
-            } else if (sel >= 20 && sel <= 24) {
-                s.rt.unisonVintage = static_cast<float>(sel - 20) * 0.25f;
-                proc_.applyExtendedSettings(s);
-                showTransientLcd("Unison Vintage", juce::String((sel - 20) * 25) + "%");
+                sp->proc_.applyExtendedSettings(s);
+                sp->showTransientLcd("Unison Model", s.rt.unisonModel == 1 ? "Analog 60%" : (s.rt.unisonModel == 2 ? "Analog Full" : "Classic"));
             }
-            repaint();
+            if (sel >= 10 && sel <= 14) {
+                s.rt.unisonBody = static_cast<float>(sel - 10) * 0.25f;
+                sp->proc_.applyExtendedSettings(s);
+                sp->showTransientLcd("Unison Body", juce::String((sel - 10) * 25) + "%");
+            }
+            if (sel >= 20 && sel <= 24) {
+                s.rt.unisonVintage = static_cast<float>(sel - 20) * 0.25f;
+                sp->proc_.applyExtendedSettings(s);
+                sp->showTransientLcd("Unison Vintage", juce::String((sel - 20) * 25) + "%");
+            }
+            sp->repaint();
         });
 }
 
@@ -2680,16 +2740,12 @@ void OpenAmNl3Editor::applyUiPreferencesFromSettings(const suite::ExtendedSettin
     const bool hoverChanged = (hoverBarEnabled_ != s.hoverBarEnabled);
     qwertyCaptureEnabled_ = s.qwertyCaptureEnabled;
     scrollWheelEnabled_ = s.scrollWheelEnabled;
-    tooltipsEnabled_ = s.tooltipsEnabled;
     hoverBarEnabled_ = s.hoverBarEnabled;
     keyboardVisible_ = s.keyboardVisible;
     uiTheme_ = s.theme;
 
     setWantsKeyboardFocus(qwertyCaptureEnabled_);
-    if (tooltipsEnabled_ && tooltipWindow_ == nullptr)
-        tooltipWindow_ = std::make_unique<juce::TooltipWindow>(this, 450);
-    if (!tooltipsEnabled_)
-        tooltipWindow_.reset();
+    applyTooltipsEnabled(s.tooltipsEnabled, false);
 
     const auto th = suite::ToolbarTheme::forTheme(uiTheme_, nl3ui::col::chassisRed);
     if (suiteToolbar_ != nullptr) {

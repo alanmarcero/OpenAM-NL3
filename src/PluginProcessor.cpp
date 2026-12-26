@@ -51,6 +51,135 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmNl3Processor::createPa
             auto attrs = juce::AudioParameterIntAttributes()
                 .withStringFromValueFunction([id](int v, int) {
                     return juce::String(nl3::formatParamValue(id, v, nullptr));
+                })
+                .withValueFromStringFunction([id, info](const juce::String &text) {
+                    const auto trimmed = text.trim();
+                    for (int v = info.minVal; v <= info.maxVal; ++v) {
+                        if (trimmed.equalsIgnoreCase(juce::String(nl3::formatParamValue(id, v, nullptr))))
+                            return v;
+                    }
+                    const auto clean = trimmed.startsWith("+/-") ? trimmed.substring(3).trim() : trimmed;
+                    const double num = clean.getDoubleValue();
+                    if (nl3::isMorphParam(id))
+                        return std::clamp(static_cast<int>(std::lround(num)), info.minVal, info.maxVal);
+                    switch (id) {
+                    case nl3::P_OSC2_COARSE:
+                        return std::clamp(64 + static_cast<int>(std::lround(num)), info.minVal, info.maxVal);
+                    case nl3::P_OSC2_FINE:
+                        return std::clamp(64 + static_cast<int>(std::lround(num * (64.0 / 50.0))), info.minVal, info.maxVal);
+                    case nl3::P_OCTAVE_SHIFT:
+                        return std::clamp(2 + static_cast<int>(std::lround(num)), info.minVal, info.maxVal);
+                    case nl3::P_ARP_RANGE:
+                    case nl3::P_SUB_ARP_RANGE:
+                        return std::clamp(static_cast<int>(std::lround(num)) - 1, info.minVal, info.maxVal);
+                    case nl3::P_FILT_FREQ1:
+                    case nl3::P_FILT_FREQ2:
+                    case nl3::P_OSC2_NOISE_FREQ: {
+                        const double hz = clean.containsIgnoreCase("khz") ? (num * 1000.0) : num;
+                        int best = info.defVal;
+                        double bestErr = 1e30;
+                        for (int v = info.minVal; v <= info.maxVal; ++v) {
+                            const double err = std::abs(nl3::tables::filterCutoffHz(v) - hz);
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_AENV_ATK:
+                    case nl3::P_AENV_DEC:
+                    case nl3::P_AENV_REL:
+                    case nl3::P_FENV_ATK:
+                    case nl3::P_FENV_DEC:
+                    case nl3::P_FENV_REL:
+                    case nl3::P_MENV_ATK:
+                    case nl3::P_MENV_DEC_REL: {
+                        if (clean.containsIgnoreCase("inf"))
+                            return info.maxVal;
+                        const double sec = clean.containsIgnoreCase("ms") ? (num * 0.001) : num;
+                        int best = info.defVal;
+                        double bestErr = 1e30;
+                        for (int v = info.minVal; v <= info.maxVal; ++v) {
+                            const double err = std::abs(nl3::tables::envTimeSeconds(v) - sec);
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_LFO1_RATE:
+                    case nl3::P_LFO2_RATE: {
+                        const bool asHz = clean.containsIgnoreCase("hz");
+                        const double target = asHz ? num : (clean.containsIgnoreCase("ms") ? (num * 0.001) : num);
+                        int best = info.defVal;
+                        double bestErr = 1e30;
+                        for (int v = info.minVal; v <= info.maxVal; ++v) {
+                            const double cur = asHz ? nl3::tables::lfoRateHz(v) : (1.0 / nl3::tables::lfoRateHz(v));
+                            const double err = std::abs(cur - target);
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_AENV_SUS:
+                    case nl3::P_FENV_SUS: {
+                        if (clean.containsIgnoreCase("inf"))
+                            return 0;
+                        int best = info.defVal;
+                        double bestErr = 1e30;
+                        for (int v = 1; v <= info.maxVal; ++v) {
+                            const double db = 20.0 * std::log10(std::max(1e-9, nl3::tables::sustainGain(v)));
+                            const double err = std::abs(db - num);
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_ARP_RATE: {
+                        int best = info.defVal;
+                        double bestErr = 1e30;
+                        for (int v = info.minVal; v <= info.maxVal; ++v) {
+                            const double err = std::abs(nl3::tables::arpFreeBpm(v) - num);
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_VIB_RATE: {
+                        int best = info.defVal;
+                        double bestErr = 1e30;
+                        for (int v = info.minVal; v <= info.maxVal; ++v) {
+                            const double err = std::abs(nl3::tables::vibratoRateHz(v) - num);
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_OSC2_CARRIER_PITCH:
+                    case nl3::P_OSC2_MOD_PITCH: {
+                        int best = info.defVal;
+                        int bestErr = 100000;
+                        for (int v = info.minVal; v <= info.maxVal; ++v) {
+                            const int st = (id == nl3::P_OSC2_CARRIER_PITCH)
+                                ? nl3::tables::dualSineCarrierSemitones(v)
+                                : nl3::tables::dualSineModulatorSemitones(v);
+                            const int err = std::abs(st - static_cast<int>(std::lround(num)));
+                            if (err < bestErr) { bestErr = err; best = v; }
+                        }
+                        return best;
+                    }
+                    case nl3::P_LFO1_AMT:
+                    case nl3::P_LFO2_AMT:
+                    case nl3::P_MENV_AMT:
+                    case nl3::P_FENV_AMT:
+                    case nl3::P_OSCMOD_AMT:
+                    case nl3::P_FILT_RES:
+                    case nl3::P_OSC1_SHAPE:
+                    case nl3::P_OSC2_SHAPE:
+                    case nl3::P_OSCMIX:
+                    case nl3::P_FILT_DIST:
+                    case nl3::P_GLIDE_RATE:
+                    case nl3::P_NL3_UNISON_DETUNE:
+                    case nl3::P_NL2_UNISON_DETUNE:
+                    case nl3::P_MASTER_VOL:
+                        if (num > 10.0 && !clean.containsChar('.'))
+                            return std::clamp(static_cast<int>(std::lround(num)), info.minVal, info.maxVal);
+                        return std::clamp(static_cast<int>(std::lround((num / 10.0) * 127.0)), info.minVal, info.maxVal);
+                    default:
+                        return std::clamp(static_cast<int>(std::lround(num)), info.minVal, info.maxVal);
+                    }
                 });
             param = std::make_unique<juce::AudioParameterInt>(
                 juce::ParameterID{pid, 1}, pname, info.minVal, info.maxVal, info.defVal, attrs);
@@ -390,8 +519,13 @@ void OpenAmNl3Processor::drainAudioCommands() noexcept
 // A host bypass drops MIDI and its note-offs. The first bypassed block releases every note and the pedal.
 void OpenAmNl3Processor::processBlockBypassed(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &)
 {
-    if (!bypassed_)
+    if (!bypassed_) {
         engine_.releaseAllNotes(true);
+        const auto &tel = engine_.getTelemetry();
+        telHeldNotesLo_.store(tel.heldNotesLo, std::memory_order_relaxed);
+        telHeldNotesHi_.store(tel.heldNotesHi, std::memory_order_relaxed);
+        telLogicalNotes_.store(tel.activeLogicalNotes, std::memory_order_relaxed);
+    }
     bypassed_ = true;
     buffer.clear();
 }

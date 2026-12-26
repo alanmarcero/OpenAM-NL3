@@ -28,9 +28,13 @@ public:
     EditViewsPanel(OpenAmNl3Processor &proc,
                    std::function<void(const juce::String &, const juce::String &)> lcdNotify,
                    std::function<void()> onTooltipsChanged);
+    ~EditViewsPanel() override;
 
     void setActiveTab(int tabIndex);
     int activeTab() const noexcept { return activeTab_; }
+    void setTooltipsEnabled(bool enabled);
+    bool tooltipsEnabled() const noexcept { return tooltipsEnabled_; }
+    void setHoverCallback(std::function<void(int, const juce::String &)> fn) { onHoverParam_ = std::move(fn); }
     void refreshFromProcessor();
 
     void paint(juce::Graphics &g) override;
@@ -85,6 +89,7 @@ private:
     OpenAmNl3Processor &proc_;
     std::function<void(const juce::String &, const juce::String &)> lcdNotify_;
     std::function<void()> onTooltipsChanged_;
+    std::function<void(int, const juce::String &)> onHoverParam_;
 
     int activeTab_ = 0;
     bool tooltipsEnabled_ = true;
