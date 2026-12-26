@@ -634,6 +634,11 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     ed.mouseUp(makeMouse({stickSlot.getCentreX() - 42.0f, stickSlot.getCentreY()}));
     check(std::abs(proc.getTelemetry().pitchStick) < 0.001f, "Pitch Stick springs back to exact 0.0 on mouseUp");
     ed.mouseDown(makeMouse({stickSlot.getCentreX() + 30.0f, stickSlot.getCentreY()}));
+    ed.mouseUp(makeMouse({stickSlot.getCentreX() + 30.0f, stickSlot.getCentreY()}, juce::ModifierKeys::rightButtonModifier));
+    check(proc.getTelemetry().pitchStick > 0.5f, "Secondary right-button mouseUp does not snap active Pitch Stick drag");
+    ed.mouseUp(makeMouse({stickSlot.getCentreX() + 30.0f, stickSlot.getCentreY()}, juce::ModifierKeys::leftButtonModifier));
+    check(std::abs(proc.getTelemetry().pitchStick) < 0.001f, "Left-button mouseUp snaps Pitch Stick to 0.0");
+    ed.mouseDown(makeMouse({stickSlot.getCentreX() + 30.0f, stickSlot.getCentreY()}));
     ed.focusLost(juce::Component::focusChangedDirectly);
     check(std::abs(proc.getTelemetry().pitchStick) < 0.001f, "Pitch Stick springs back to 0.0 on focusLost");
 
@@ -696,6 +701,71 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     });
     const auto clearedTel = proc.getTelemetry();
     check(clearedTel.heldNotesLo == 0 && clearedTel.heldNotesHi == 0, "Keybed release leaves zero hung notes");
+
+    // 8d. Wave 2: Keyboard collapse mid-drag, QWERTY Cmd-release + Browser guard, and Browser Audition stop-on-close
+    {
+        ed.mouseDown(makeMouse(OpenAmNl3Editor::keyCenterPx(24)));
+        check((proc.getTelemetry().heldNotesLo & (1ULL << 60)) != 0, "Keybed press holds MIDI 60 before keyboard hide");
+        auto kbSettings = proc.getExtendedSettings();
+        kbSettings.keyboardVisible = false;
+        proc.applyExtendedSettings(kbSettings);
+        ed.setSettingsOverlayVisible(true);
+        ed.setSettingsOverlayVisible(false);
+        // Trigger UI settings sync by toggling keyboard back via ExtendedSettings + editor refresh
+        ed.focusLost(juce::Component::focusChangedDirectly);
+        kbSettings.keyboardVisible = true;
+        kbSettings.qwertyCaptureEnabled = true;
+        proc.applyExtendedSettings(kbSettings);
+        OpenAmNl3Editor qwEd(proc);
+        qwEd.setSize(nl3ui::PANEL_W, qwEd.totalHeightForScale(1.0f));
+
+        // Hold 'Q' (MIDI 60), then hold Command while releasing 'Q' -> must NOT strand MIDI 60!
+        qwEd.syncQwertyState([](int kc) { return kc == 'Q'; }, juce::ModifierKeys());
+        check((proc.getTelemetry().heldNotesLo & (1ULL << 60)) != 0, "QWERTY 'Q' activates MIDI 60");
+        qwEd.syncQwertyState([](int) { return false; }, juce::ModifierKeys::commandModifier);
+        check(proc.getTelemetry().heldNotesLo == 0, "Releasing QWERTY key while Command is held must still send noteOff");
+
+        // Patch Browser visible blocks QWERTY note-play and Left/Right program stepping
+        const int slotBefore = proc.getCurrentSlotIndex();
+        qwEd.setBrowserOverlayVisible(true);
+        check(qwEd.isBrowserOverlayVisible(), "Patch Browser opens cleanly");
+        qwEd.syncQwertyState([](int kc) { return kc == 'Q'; }, juce::ModifierKeys());
+        check(proc.getTelemetry().heldNotesLo == 0, "QWERTY typing while Patch Browser is visible triggers zero notes");
+        qwEd.keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
+        check(proc.getCurrentSlotIndex() == slotBefore, "Right arrow while Patch Browser is visible does not step synth program");
+
+        // Browser auto-audition triggers Note 60 on the audio engine and Escape closes browser + releases Note 60 immediately
+        proc.prepareToPlay(48000.0, 256);
+        juce::AudioBuffer<float> audAudio(2, 256);
+        juce::MidiBuffer audMidi;
+        proc.processBlock(audAudio, audMidi); // Drain prior UI command queue from tests 1..8c
+        qwEd.triggerBrowserAutoAuditionForTesting();
+        audMidi.clear();
+        proc.processBlock(audAudio, audMidi);
+        check((proc.getTelemetry().heldNotesLo & (1ULL << 60)) != 0, "Browser auto-audition triggers Note 60");
+        qwEd.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        audMidi.clear();
+        proc.processBlock(audAudio, audMidi);
+        check(!qwEd.isBrowserOverlayVisible() && proc.getTelemetry().heldNotesLo == 0,
+              "Escape closes Patch Browser and stops in-flight Note 60 audition cleanly");
+
+        // Destroying an editor mid-audition also releases Note 60 cleanly
+        {
+            auto tmpEd = std::make_unique<OpenAmNl3Editor>(proc);
+            tmpEd->setBrowserOverlayVisible(true);
+            tmpEd->triggerBrowserAutoAuditionForTesting();
+            audMidi.clear();
+            proc.processBlock(audAudio, audMidi);
+            check((proc.getTelemetry().heldNotesLo & (1ULL << 60)) != 0, "Temp editor audition triggers Note 60");
+            tmpEd.reset();
+            audMidi.clear();
+            proc.processBlock(audAudio, audMidi);
+            check(proc.getTelemetry().heldNotesLo == 0, "Destroying editor mid-audition releases Note 60 cleanly");
+        }
+
+        kbSettings.qwertyCaptureEnabled = false;
+        proc.applyExtendedSettings(kbSettings);
+    }
 
     // 9. Phase 0 / 1 / 2 / 3 Commercial Suite & RT-Safety Regression Suite
     {
