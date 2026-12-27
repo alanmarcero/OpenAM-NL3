@@ -153,22 +153,32 @@ public:
                 }
             }
             if (!hostPlaying) {
+                if (!patternStarted_) {
+                    stepPhase_ = 0.0;
+                    triggerStep = true;
+                }
+                if (patternStarted_) {
+                    stepPhase_ += stepsPerSec * invSr_;
+                    if (stepPhase_ >= 1.0) {
+                        stepPhase_ -= std::floor(stepPhase_);
+                        triggerStep = true;
+                    }
+                }
+            }
+        }
+        if (!clockSync) {
+            const double arpBpm = tables::arpFreeBpm(p.core[P_ARP_RATE]);
+            stepsPerSec = (arpBpm / 60.0) * 2.0;
+            if (!patternStarted_) {
+                stepPhase_ = 0.0;
+                triggerStep = true;
+            }
+            if (patternStarted_) {
                 stepPhase_ += stepsPerSec * invSr_;
                 if (stepPhase_ >= 1.0) {
                     stepPhase_ -= std::floor(stepPhase_);
                     triggerStep = true;
                 }
-            }
-        }
-        if (!clockSync) {
-            // Free-running BPM (30..240 BPM, quarter/eighth step feel: 2 steps/beat = eighth notes at BPM)
-            // estimate: free-running Arp BPM maps to steps/sec at 2 * BPM / 60 (1/8 note pulse)
-            const double arpBpm = tables::arpFreeBpm(p.core[P_ARP_RATE]);
-            stepsPerSec = (arpBpm / 60.0) * 2.0;
-            stepPhase_ += stepsPerSec * invSr_;
-            if (stepPhase_ >= 1.0) {
-                stepPhase_ -= std::floor(stepPhase_);
-                triggerStep = true;
             }
         }
 
@@ -207,8 +217,8 @@ public:
             ev.velocity = vel;
             activeNote_ = scheduledNote;
             currentStepNote_ = scheduledNote;
-            // estimate: hardware gate duty ~60% of step period
-            gateRemainingSamples_ = std::max(16.0, (0.60 / std::max(0.25, stepsPerSec)) * sr_);
+            // Hardware Arp gate duty verified at 90% of step period on OS v1.20 captures.
+            gateRemainingSamples_ = std::max(16.0, (0.90 / std::max(0.25, stepsPerSec)) * sr_);
         }
         return ev;
     }

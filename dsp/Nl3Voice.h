@@ -152,7 +152,8 @@ public:
             osHistIdx_ = 0;
             dcPrevX_ = 0.0;
             dcPrevY_ = 0.0;
-            driftDepthCents_ = randomizePhase ? 0.45 : 0.0;
+            const bool allowDrift = randomizePhase && (p.core[P_NL2_UNISON] != 0);
+            driftDepthCents_ = allowDrift ? 0.45 : 0.0;
             cachedDriftCents_ = 0.0;
             {
                 uint32_t h = (seedOffset + 1U) * 2654435761U;
@@ -534,7 +535,7 @@ public:
                     if (f2EnvOn || filt2Mod != 0.0 || filt2Dirty || filtSlewing) {
                         filt2Dirty = (filt2Mod != 0.0);
                         const double effF2 = std::clamp(filt2Smooth_ + (f2EnvOn ? fEnvContrib : 0.0) + filt2Mod, 0.0, 127.0);
-                        fi.freq2Param = effF2;
+                        fi.freq2Param = std::clamp(effF2, 0.0, 127.0);
                         if (effF2 != lastEffF2) {
                             lastEffF2 = effF2;
                             curBaseF2Hz = tables::filterCutoffHz(effF2);
@@ -646,9 +647,10 @@ private:
         const double fSus = morphCached_.slotVal[MS_FENV_SUS];
         const double fRel = morphCached_.slotVal[MS_FENV_REL];
         const bool fExp = (p.core[P_FENV_EXP_ATK] != 0);
+        // Filter Env Sustain modulates cutoff linearly in semitones, whereas Amp Env Sustain uses concave gain.
         if (!envCacheValid_ || fAtk != cFiltAtk_ || fDec != cFiltDec_ || fSus != cFiltSus_ || fRel != cFiltRel_ || fExp != cFiltExp_) {
             cFiltAtk_ = fAtk; cFiltDec_ = fDec; cFiltSus_ = fSus; cFiltRel_ = fRel; cFiltExp_ = fExp;
-            filtCoeffs_ = filtEnv_.computeAdsrCoeffs(fAtk, fDec, fSus, fRel, fExp);
+            filtCoeffs_ = filtEnv_.computeAdsrCoeffs(fAtk, fDec, fSus, fRel, fExp, true);
         }
 
         const double mAtk = morphCached_.slotVal[MS_MENV_ATK];
@@ -667,7 +669,10 @@ private:
         lfo1AmtCached_ = morphCached_.slotVal[MS_LFO1_AMT];
         lfo2AmtCached_ = morphCached_.slotVal[MS_LFO2_AMT];
         menvAmtCached_ = morphCached_.slotVal[MS_MENV_AMT];
-        fEnvAmtCached_ = morphCached_.slotVal[MS_FENV_AMT] * ((p.core[P_FENV_VEL] != 0) ? velocity01_ : 1.0);
+        double velEnvScale = 1.0;
+        if (p.core[P_FENV_VEL] != 0)
+            velEnvScale = velocity01_;
+        fEnvAmtCached_ = morphCached_.slotVal[MS_FENV_AMT] * velEnvScale;
 
         if (p.core[P_LFO1_DEST] <= 2 && lfo1AmtCached_ != cachedLfo1PitchAmt_) {
             cachedLfo1PitchAmt_ = lfo1AmtCached_;
@@ -761,7 +766,7 @@ private:
         }
         const double effF1 = std::clamp(filt1Smooth_ + kbtOffset, 0.0, 127.0);
         cachedBaseF1Hz_ = tables::filterCutoffHz(effF1);
-        cachedBaseF2Hz_ = tables::filterCutoffHz(filt2Smooth_);
+        cachedBaseF2Hz_ = tables::filterCutoffHz(std::clamp(filt2Smooth_, 0.0, 127.0));
 
         cachedFiltIn_.filtMode = p.core[P_FILT_MODE];
         cachedFiltIn_.filt1Type = p.core[P_FILT1_TYPE];

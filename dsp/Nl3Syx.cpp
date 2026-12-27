@@ -369,7 +369,11 @@ bool decodeSyxProgram(const uint8_t *data, size_t size, Program &out) noexcept
     p.core[P_ARP_KBD_SYNC] = static_cast<int>(r.read(1));
     p.spare9Hi = static_cast<uint8_t>(r.read(1));
     p.spare9Lo = static_cast<uint8_t>(r.read(1));
-    p.arpMask = static_cast<uint16_t>(r.read(16));
+    // OS v1.20 packs the 16-step Arp Mask LSB-first within each byte; reverse each byte into MSB-first step 1..16.
+    uint16_t rawMask = static_cast<uint16_t>(r.read(16));
+    rawMask = static_cast<uint16_t>(((rawMask & 0xF0F0U) >> 4) | ((rawMask & 0x0F0FU) << 4));
+    rawMask = static_cast<uint16_t>(((rawMask & 0xCCCCU) >> 2) | ((rawMask & 0x3333U) << 2));
+    p.arpMask = static_cast<uint16_t>(((rawMask & 0xAAAAU) >> 1) | ((rawMask & 0x5555U) << 1));
     p.core[P_LEGATO_MODE] = static_cast<int>(r.read(1));
     p.core[P_MONO_ALLOC] = static_cast<int>(r.read(2));
 
@@ -543,7 +547,11 @@ void encodeSyxProgram(const Program &p, uint8_t out[SYX_PROGRAM_SIZE],
     w.write(static_cast<uint32_t>(p.core[P_ARP_KBD_SYNC]), 1);
     w.write(p.spare9Hi, 1);
     w.write(p.spare9Lo, 1);
-    w.write(p.arpMask, 16);
+    uint16_t syxMask = p.arpMask;
+    syxMask = static_cast<uint16_t>(((syxMask & 0xF0F0U) >> 4) | ((syxMask & 0x0F0FU) << 4));
+    syxMask = static_cast<uint16_t>(((syxMask & 0xCCCCU) >> 2) | ((syxMask & 0x3333U) << 2));
+    syxMask = static_cast<uint16_t>(((syxMask & 0xAAAAU) >> 1) | ((syxMask & 0x5555U) << 1));
+    w.write(syxMask, 16);
     w.write(static_cast<uint32_t>(p.core[P_LEGATO_MODE]), 1);
     w.write(static_cast<uint32_t>(p.core[P_MONO_ALLOC]), 2);
 

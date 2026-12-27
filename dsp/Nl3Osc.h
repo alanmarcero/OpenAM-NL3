@@ -64,7 +64,7 @@ public:
     {
         sr_ = std::max(8000.0, sampleRate);
         invSr_ = 1.0 / sr_;
-        syncedNoiseStepInc_ = 44100.0 * invSr_;
+        syncedNoiseStepInc_ = 16000.0 * invSr_;
         noiseSrScale_ = std::sqrt(sr_ / 44100.0);
         cachedNoise1Shape_ = -1.0;
         cachedNoise2Freq_ = -1.0;
@@ -162,10 +162,12 @@ public:
             extPhaseModRad = tables::dfmIndexRadians(effModAmt) * osc2Out;
 
         double osc1Out = 0.0;
-        if (!in.muteOsc1) {
+        const bool osc1AboveNyquist = (in.osc1FreqHz > 21000.0);
+        if (!in.muteOsc1 && !osc1AboveNyquist) {
             if (mix < 1.0 || in.filtBypass != 0 || in.osc1Wave >= 4 || in.osc1Sync != 0) {
                 osc1Out = renderOsc1(in, f1, extFreqOffsetHz, extPhaseModRad);
-            } else {
+            }
+            if (!(mix < 1.0 || in.filtBypass != 0 || in.osc1Wave >= 4 || in.osc1Sync != 0)) {
                 const double instDt = std::clamp((f1 + extFreqOffsetHz) * invSr_, -0.45, 0.45);
                 osc1Phase_ = wrap01(osc1Phase_ + instDt);
             }
@@ -174,7 +176,8 @@ public:
         // Mode 5: Continuous AM (0..64) -> Ring Modulation (64..127)
         if (in.oscModType == 5 && effModAmt > 0.0 && !in.muteOsc1) {
             const double x = effModAmt * (1.0 / 127.0);
-            osc1Out *= ((1.0 - x) + x * osc2Out);
+            const double rmTaper = 1.0 - 0.14 * std::max(0.0, 2.0 * x - 1.0);
+            osc1Out *= ((1.0 - x) + (x * rmTaper) * osc2Out);
         }
 
         // Mode 2: Audio-rate symmetrical linear Filter FM from raw Osc 2
@@ -187,7 +190,7 @@ public:
 
         // Post-mix OscMod modes (0 = DM, 1 = DIST). Advance hidden DM oscillator strictly once per sample.
         double dmOsc = 0.0;
-        const bool dmOn = (in.oscModType == 0 && effModAmt > 0.0);
+        const bool dmOn = (in.oscModType == 0 && !in.muteOscMod);
         if (dmOn) {
             const double dmNote = in.voiceNote + (effModAmt - 64.0);
             const double dmHz = std::clamp(tables::midiNoteToHz(dmNote), 1.0, sr_ * 0.45);
@@ -195,33 +198,34 @@ public:
             dmOsc = tables::fastSin(tables::TWO_PI * dmPhase_);
         }
         const bool distOn = (in.oscModType == 1 && effModAmt > 0.0);
-        const double distDrive = distOn ? (1.0 + 14.0 * (effModAmt / 127.0) * (effModAmt / 127.0)) : 1.0;
-        const double invTanhDrive = distOn ? (1.0 / tables::fastTanh(distDrive)) : 1.0;
+        double distGain = 0.90;
+        if (distOn && effModAmt > 32.0)
+            distGain = 0.90 * tables::fastExp2(std::min(6.2, (effModAmt - 32.0) * (1.0 / 15.5)));
         auto applyPostMixMod = [&](double sig) noexcept -> double {
             if (dmOn)
-                return tables::fastTanh(2.4 * (sig * dmOsc)) * 0.85;
+                return tables::fastTanh(9.0 * (sig - 1.08 * dmOsc)) * 1.12;
             if (distOn)
-                return tables::fastTanh(distDrive * sig) * invTanhDrive;
+                return std::clamp(sig * distGain, -1.80, 1.80);
             return sig;
         };
 
-        // Filter Bypass routing (Manual p. 96):
-        // filtBypass=0: mixed -> Filter
-        // filtBypass=1, Noise3=0: Osc1 -> Filter, Osc2 -> Bypass
-        // filtBypass=1, Noise3=1: ONLY Noise3 -> Filter, Osc1 -> Bypass
+        // Hardware parabolic OscMix taper preserves equal power at center (mix = 0.5 -> g1 = g2 = 0.75).
+        const double invMix = 1.0 - mix;
+        const double g1 = 1.0 - mix * mix;
+        const double g2 = 1.0 - invMix * invMix;
         if (in.filtBypass == 0) {
-            const double mixed = (1.0 - mix) * osc1Out + mix * mixRight;
+            const double mixed = g1 * osc1Out + g2 * mixRight;
             res.toFilter = applyPostMixMod(mixed);
             res.bypassFilter = 0.0;
             return res;
         }
         if (in.oscMixNoise != 0) {
-            res.toFilter = applyPostMixMod(mix * mixRight);
-            res.bypassFilter = applyPostMixMod((1.0 - mix) * osc1Out);
+            res.toFilter = applyPostMixMod(g2 * mixRight);
+            res.bypassFilter = g1 * osc1Out;
             return res;
         }
-        res.toFilter = applyPostMixMod((1.0 - mix) * osc1Out);
-        res.bypassFilter = applyPostMixMod(mix * osc2Out);
+        res.toFilter = applyPostMixMod(g1 * osc1Out);
+        res.bypassFilter = g2 * osc2Out;
         return res;
     }
 
@@ -289,15 +293,13 @@ private:
         if (wave == 0)
             return 1.0 - 2.0 * ph;
         if (wave == 1) {
-            const double duty = 0.50 - 0.49 * shape01;
+            const double duty = std::max(0.00085, 0.50 * (1.0 - std::pow(shape01, 1.40)));
             return ((ph < duty) ? 1.0 : -1.0) - (2.0 * duty - 1.0);
         }
         if (wave == 2) {
             const double tri = 1.0 - 4.0 * std::abs(ph - 0.5);
-            if (shape01 <= 1e-6)
-                return tri;
-            const double gain = 1.0 + 5.0 * shape01 * shape01;
-            return std::clamp(tri * gain, -1.0, 1.0);
+            const double rail = std::max(0.0, 1.0 - shape01);
+            return std::clamp(tri, -rail, rail);
         }
         return tables::fastSin(tables::TWO_PI * ph);
     }
@@ -306,13 +308,11 @@ private:
                                         double dirSign = 1.0, bool skipPostZero = false, double maxLook = 1.0) noexcept
     {
         if (wave == 0) {
-            // Downward sawtooth matching Manual p. 53 artwork
             const double raw = 1.0 - 2.0 * ph;
             return raw + dirSign * polyBlep(ph, dt, skipPostZero, maxLook);
         }
         if (wave == 1) {
-            // Pulse width 50% (shape=0) down to 1% (shape=1), DC-compensated
-            const double duty = 0.50 - 0.49 * shape01;
+            const double duty = std::max(0.00085, 0.50 * (1.0 - std::pow(shape01, 1.40)));
             double s = (ph < duty) ? 1.0 : -1.0;
             s += dirSign * polyBlep(ph, dt, skipPostZero, maxLook);
             s -= dirSign * polyBlep(wrap01(ph - duty), dt, false, maxLook);
@@ -320,14 +320,10 @@ private:
             return s - dc;
         }
         if (wave == 2) {
-            // Triangle with symmetric peak clipping into flat-topped trapezoid (Manual p. 55)
+            // Uncompensated hardware rail clip shrinks peak amplitude linearly to silence at Shape = 127.
             const double tri = 1.0 - 4.0 * std::abs(ph - 0.5);
-            if (shape01 <= 1e-6)
-                return tri;
-            // estimate: pre-gain up to 6x into soft-knee symmetric clip
-            const double gain = 1.0 + 5.0 * shape01 * shape01;
-            const double driven = tri * gain;
-            return std::clamp(driven, -1.0, 1.0);
+            const double rail = std::max(0.0, 1.0 - shape01);
+            return std::clamp(tri, -rail, rail);
         }
         return tables::fastSin(tables::TWO_PI * ph);
     }
@@ -359,20 +355,20 @@ private:
 
         // Dual Sine (Additive or 2-Op Dual Sine FM)
         if (wave == 5) {
-            // External FM/DFM modulates Sine 1A ONLY (Manual pp. 58, 59, 73, 74)
             const double instF1A = f1 + extLfmHz;
             osc1Phase_ = wrap01(osc1Phase_ + instF1A * invSr_);
-            // Additive: Sine 1B = 2:1 (+1 oct); Dual Sine FM: Sine 1B = 1:1 (Manual p. 58 vs p. 59)
             const double f1B = syncOn ? f1 : (2.0 * f1);
             osc1BPhase_ = wrap01(osc1BPhase_ + f1B * invSr_);
-            const double s1B = tables::fastSin(tables::TWO_PI * osc1BPhase_);
+            double s1B = 0.0;
+            if (f1B <= 21000.0)
+                s1B = tables::fastSin(tables::TWO_PI * osc1BPhase_);
             if (syncOn) {
-                const double idx1 = tables::dfmIndexRadians(in.osc1FmAmt);
+                const double idx1 = 3.2 * tables::dfmIndexRadians(in.osc1FmAmt);
                 return tables::fastSin(tables::TWO_PI * osc1Phase_ + idx1 * s1B + extDfmRad);
             }
             const double lvlB = std::clamp(in.osc1Shape, 0.0, 127.0) / 127.0;
             const double s1A = tables::fastSin(tables::TWO_PI * osc1Phase_ + extDfmRad);
-            return (s1A + lvlB * s1B) / (1.0 + 0.5 * lvlB);
+            return s1A + (lvlB * lvlB) * s1B;
         }
 
         // Noise (Normal 12 dB LPF or Synced Noise formant generator)
@@ -383,19 +379,19 @@ private:
                 if (osc1SyncPhase_ >= 1.0) {
                     osc1SyncPhase_ -= std::floor(osc1SyncPhase_);
                     syncNoise1State_ = seedForNoiseIndex(in.osc1NoiseSeed);
-                    syncNoise1Clock_ = 1.0; // emit fresh first sample
+                    syncNoise1Clock_ = 1.0;
                 }
                 syncNoise1Clock_ += syncedNoiseStepInc_;
                 while (syncNoise1Clock_ >= 1.0) {
                     syncNoise1Clock_ -= 1.0;
-                    syncNoise1Val_ = nextWhite(syncNoise1State_);
+                    syncNoise1Val_ = (nextWhite(syncNoise1State_) >= 0.0) ? 0.68 : -0.68;
                 }
                 return syncNoise1Val_;
             }
-            const double white = nextWhite(rng1_) * noiseSrScale_;
+            const double white = nextWhite(rng1_) * noiseSrScale_ * 0.88;
             if (in.osc1Shape != cachedNoise1Shape_) {
                 cachedNoise1Shape_ = in.osc1Shape;
-                const double fc = std::clamp(tables::filterCutoffHz(in.osc1Shape), 20.0, sr_ * 0.46);
+                const double fc = std::clamp(0.72 * tables::filterCutoffHz(in.osc1Shape), 20.0, sr_ * 0.46);
                 cachedNoise1G_ = std::clamp(1.0 - std::exp(-tables::TWO_PI * fc * invSr_), 0.0005, 0.999);
             }
             const double g = cachedNoise1G_;
@@ -444,9 +440,7 @@ private:
         osc1Phase_ = wrap01(osc1Phase_ + instDt);
         const double shape01 = std::clamp(in.osc1Shape, 0.0, 127.0) / 127.0;
         if (wave == 3) {
-            // 1-op Sine self-feedback (2-sample averaged to eliminate Nyquist hunting)
-            // estimate: max beta 1.45 rad matches Manual p. 55 sawtooth-like sweep
-            const double beta = 1.45 * shape01;
+            const double beta = 1.15 * std::pow(shape01, 1.35);
             const double fb = 0.5 * (osc1SineFb1_ + osc1SineFb2_);
             const double y = tables::fastSin(tables::TWO_PI * osc1Phase_ + beta * fb + extDfmRad);
             osc1SineFb2_ = osc1SineFb1_;
@@ -466,40 +460,53 @@ private:
 
         // Dual Sine / Dual Sine FM on Osc 2
         if (wave == 5) {
-            if (in.osc2CarrierPitch != cachedDsCarrier_ || in.osc2ModPitch != cachedDsMod_ ||
-                partialMode != cachedDsPartial_ || kbtOff != cachedDsKbtOff_) {
+            if (in.osc2CarrierPitch != cachedDsCarrier_ || in.osc2ModPitch != cachedDsMod_
+                || in.osc2Coarse != cachedDsCoarse_ || partialMode != cachedDsPartial_
+                || kbtOff != cachedDsKbtOff_) {
                 cachedDsCarrier_ = in.osc2CarrierPitch;
                 cachedDsMod_ = in.osc2ModPitch;
+                cachedDsCoarse_ = in.osc2Coarse;
                 cachedDsPartial_ = partialMode;
                 cachedDsKbtOff_ = kbtOff;
                 const int mVal = static_cast<int>(std::lround(in.osc2ModPitch));
-                const double mRatio = partialMode
-                    ? tables::partialRatio(mVal)
-                    : tables::fastExp2(tables::dualSineModulatorSemitones(mVal) / 12.0);
                 if (kbtOff) {
-                    cachedDsCRatio_ = tables::osc2FixedHz(in.osc2CarrierPitch, 64.0);
-                    cachedDsMRatio_ = cachedDsCRatio_ * mRatio;
-                } else {
+                    cachedDsCRatio_ = tables::osc2FixedHz(in.osc2Coarse, 64.0);
+                    double mKbtRatio = tables::fastExp2(tables::dualSineModulatorSemitones(mVal) / 12.0);
+                    if (partialMode)
+                        mKbtRatio = tables::partialRatio(mVal);
+                    cachedDsMRatio_ = cachedDsCRatio_ * mKbtRatio;
+                }
+                if (!kbtOff) {
                     const int cVal = static_cast<int>(std::lround(in.osc2CarrierPitch));
-                    cachedDsCRatio_ = partialMode
-                        ? tables::dualSineCarrierPartialRatio(cVal)
-                        : tables::fastExp2(tables::dualSineCarrierSemitones(cVal) / 12.0);
-                    cachedDsMRatio_ = mRatio;
+                    double cRat = tables::fastExp2(tables::dualSineCarrierSemitones(cVal) / 12.0);
+                    if (partialMode)
+                        cRat = tables::dualSineCarrierPartialRatio(cVal);
+                    double mRat = tables::fastExp2(tables::dualSineModulatorSemitones(mVal) / 12.0);
+                    if (partialMode)
+                        mRat = tables::partialRatio(mVal);
+                    cachedDsCRatio_ = cRat;
+                    cachedDsMRatio_ = mRat;
                 }
             }
             const double scale = kbtOff ? in.osc2PitchModRatio : (in.osc2BaseFreqHz * in.osc2PitchModRatio);
-            const double f2A = std::clamp(scale * cachedDsCRatio_, 0.5, sr_ * 0.45);
-            const double f2B = std::clamp(scale * cachedDsMRatio_, 0.5, sr_ * 0.45);
+            const double rawF2A = scale * cachedDsCRatio_;
+            const double rawF2B = scale * cachedDsMRatio_;
+            if (rawF2A > 21000.0)
+                return 0.0;
+            const double f2A = std::clamp(rawF2A, 0.5, sr_ * 0.45);
+            const double f2B = std::clamp(rawF2B, 0.5, sr_ * 0.45);
             osc2Phase_ = wrap01(osc2Phase_ + f2A * invSr_);
             osc2BPhase_ = wrap01(osc2BPhase_ + f2B * invSr_);
-            const double s2B = tables::fastSin(tables::TWO_PI * osc2BPhase_);
+            double s2B = 0.0;
+            if (rawF2B <= 21000.0)
+                s2B = tables::fastSin(tables::TWO_PI * osc2BPhase_);
             if (syncOn) {
-                const double idx2 = tables::dfmIndexRadians(in.osc2FmAmt);
+                const double idx2 = 3.2 * tables::dfmIndexRadians(in.osc2FmAmt);
                 return tables::fastSin(tables::TWO_PI * osc2Phase_ + idx2 * s2B);
             }
             const double lvlB = std::clamp(in.osc2Shape, 0.0, 127.0) / 127.0;
             const double s2A = tables::fastSin(tables::TWO_PI * osc2Phase_);
-            return (s2A + lvlB * s2B) / (1.0 + 0.5 * lvlB);
+            return s2A + (lvlB * lvlB) * s2B;
         }
 
         // Compute Osc 2 fundamental frequency (Waves 0..4)
@@ -519,6 +526,8 @@ private:
             }
             f2 = in.osc2BaseFreqHz * cachedOsc2Ratio_ * in.osc2PitchModRatio;
         }
+        if (wave != 4 && f2 > 21000.0)
+            return 0.0;
         f2 = std::clamp(f2, 0.5, sr_ * 0.45);
 
         // Noise on Osc 2 (Multimode Resonant SVF when Sync=0; Synced Noise when Sync=1)
@@ -534,14 +543,15 @@ private:
                 syncNoise2Clock_ += syncedNoiseStepInc_;
                 while (syncNoise2Clock_ >= 1.0) {
                     syncNoise2Clock_ -= 1.0;
-                    syncNoise2Val_ = nextWhite(syncNoise2State_);
+                    syncNoise2Val_ = (nextWhite(syncNoise2State_) >= 0.0) ? 0.68 : -0.68;
                 }
                 return syncNoise2Val_;
             }
-            const double white = nextWhite(rng2_) * noiseSrScale_;
+            const double white = nextWhite(rng2_) * noiseSrScale_ * 0.21;
             if (in.osc2NoiseFreq != cachedNoise2Freq_) {
                 cachedNoise2Freq_ = in.osc2NoiseFreq;
-                const double fc = std::clamp(tables::filterCutoffHz(in.osc2NoiseFreq), 20.0, sr_ * 0.45);
+                // Hardware DSP56362 runs the Osc 2 Noise SVF one octave below Filter 1's 2x table, floored near 115 Hz.
+                const double fc = std::clamp(std::max(115.0, 0.5 * tables::filterCutoffHz(in.osc2NoiseFreq)), 20.0, sr_ * 0.45);
                 cachedNoise2G_ = std::tan(tables::PI * fc * invSr_);
             }
             if (in.osc2Shape != cachedNoise2Shape_) {
@@ -559,15 +569,13 @@ private:
             const double v2 = osc2NoiseIc2_ + a2 * osc2NoiseIc1_ + a3 * v3;
             osc2NoiseIc1_ = flushDn(2.0 * v1 - osc2NoiseIc1_);
             osc2NoiseIc2_ = flushDn(2.0 * v2 - osc2NoiseIc2_);
-            const double lp = v2;
-            const double bp = v1;
-            const double hp = white - k * v1 - v2;
-            // Continuous LP (0) -> BP (64) -> HP (127) crossfade
-            const double t = std::clamp(in.osc2NoiseType, 0.0, 127.0) / 63.5;
-            if (t <= 1.0)
-                return (1.0 - t) * lp + t * bp;
-            const double u = t - 1.0;
-            return (1.0 - u) * bp + u * hp;
+            // Hardware quantizes Fine into 3 discrete SVF taps: 0..42 = LP, 43..85 = BP, 86..127 = HP.
+            const int noiseMode = tables::bucketQuantize(static_cast<int>(std::lround(in.osc2NoiseType)), 3, 0);
+            if (noiseMode == 0)
+                return v2;
+            if (noiseMode == 1)
+                return v1;
+            return white - k * v1 - v2;
         }
 
         // Hard Sync on Osc 2 (Waves 0..3, 2-point PolyBLEP on slave reset)
@@ -608,7 +616,7 @@ private:
         osc2Phase_ = wrap01(osc2Phase_ + dt);
         const double shape01 = std::clamp(in.osc2Shape, 0.0, 127.0) / 127.0;
         if (wave == 3) {
-            const double beta = 1.45 * shape01;
+            const double beta = 1.15 * std::pow(shape01, 1.35);
             const double fb = 0.5 * (osc2SineFb1_ + osc2SineFb2_);
             const double y = tables::fastSin(tables::TWO_PI * osc2Phase_ + beta * fb);
             osc2SineFb2_ = osc2SineFb1_;
@@ -630,6 +638,7 @@ private:
     double cachedOsc2Ratio_ = 1.0;
     double cachedDsCarrier_ = -1.0e9;
     double cachedDsMod_ = -1.0e9;
+    double cachedDsCoarse_ = -1.0e9;
     bool cachedDsPartial_ = false;
     bool cachedDsKbtOff_ = false;
     double cachedDsCRatio_ = 1.0;

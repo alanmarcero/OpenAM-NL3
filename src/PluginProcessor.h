@@ -243,7 +243,7 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void loadEmbeddedFactoryBanks();
-    void applyProgramRespectingLocks(const nl3::Program &prog, bool updateSavedSnapshot);
+    void applyProgramRespectingLocks(const nl3::Program &prog, bool updateSavedSnapshot, bool pushAudioReset = true);
     void pushCommand(const AudioCommand &cmd) noexcept;
     void drainAudioCommands() noexcept;
     void timerCallback() override;

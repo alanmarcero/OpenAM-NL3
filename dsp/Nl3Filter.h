@@ -30,8 +30,7 @@ public:
     {
         sr_ = std::max(8000.0, sampleRate);
         invSr_ = 1.0 / sr_;
-        maxFreq_ = std::min(20000.0, sr_ * 0.45);
-        distSatEvery_ = std::max(1, static_cast<int>(std::lround(sr_ / 96000.0)));
+        maxFreq_ = std::min(42000.0, sr_ * 0.46);
         cachedF1_ = -1.0;
         cachedF2_ = -1.0;
         cachedLadG_ = -1.0;
@@ -74,13 +73,11 @@ private:
         double a1 = 1.0;
         double a2 = 0.0;
         double a3 = 0.0;
-        int satCount = 0;
 
         void reset() noexcept
         {
             ic1 = 0.0;
             ic2 = 0.0;
-            satCount = 0;
         }
 
         void prepareCoeffs(double g, double k) noexcept
@@ -108,28 +105,28 @@ private:
             return {v2, v1, hp, hp + v2};
         }
 
-        // Nonlinear 12 dB LP with in-loop overdrive for DIST LP (Manual p. 89)
-        double stepDistLp(double x, double g, double k, double dist01, int satEvery) noexcept
+        // Resonant 12 dB LP feeding post-SVF wavefolder/clipper for DIST LP (Manual p. 89).
+        double stepDistLp(double x, double g, double k, double r, double dist01) noexcept
         {
-            const double drive = 1.0 + 9.0 * dist01 * dist01;
-            const double drivenIn = (dist01 > 0.001) ? (tables::fastTanh(x * drive) / tables::fastTanh(drive)) : x;
+            const double preDrive = 1.0 + 1.8 * dist01 * dist01;
+            double drivenIn = x;
+            if (dist01 > 0.001)
+                drivenIn = tables::fastTanh(x * preDrive) / tables::fastTanh(preDrive);
             prepareCoeffs(g, k);
             const double v3 = drivenIn - ic2;
             const double v1 = a1 * ic1 + a2 * v3;
             const double v2 = ic2 + a2 * ic1 + a3 * v3;
-            // In-loop nonlinearity produces overtones above cutoff as shown on Manual p. 89
-            const double satDrive = 1.0 + 4.5 * dist01;
-            const double invSat = 1.0 / satDrive;
-            ic1 = 2.0 * v1 - ic1;
-            ic2 = 2.0 * v2 - ic2;
-            // Clip the states at about 96 kHz, so the level does not change with the sample rate.
-            if (++satCount >= satEvery) {
-                satCount = 0;
-                ic1 = tables::fastTanh(ic1 * satDrive) * invSat;
-                ic2 = tables::fastTanh(ic2 * satDrive) * invSat;
-            }
-            const double postBoost = 1.0 + 0.55 * dist01;
-            return tables::fastTanh(v2 * postBoost * (1.0 + 1.5 * dist01)) / tables::fastTanh(1.0 + 1.5 * dist01);
+            ic1 = std::clamp(2.0 * v1 - ic1, -8.0, 8.0);
+            ic2 = std::clamp(2.0 * v2 - ic2, -8.0, 8.0);
+            const double lp = v2 / (1.0 + 0.85 * r);
+            if (dist01 <= 0.001)
+                return lp;
+            // Emphasize high-Q resonant peak v1 over sub-cutoff lp so 303/high-res acid patches cut through.
+            const double resMix = lp * (1.0 - 0.42 * r * dist01) + (0.40 + 0.75 * r) * dist01 * v1;
+            const double postDrive = 1.0 + 14.0 * dist01 * dist01;
+            const double shaped = 0.90 * tables::fastTanh(resMix * postDrive);
+            const double blend = std::min(1.0, dist01 * 4.0);
+            return (1.0 - blend) * lp + blend * shaped;
         }
     };
 
@@ -253,56 +250,57 @@ private:
         // ZDF 4-pole transistor ladder (uncompensated 1/(1+k) passband drop matching Manual p. 86)
         // estimate: k ceiling 3.88 (24dB LP) / 3.92 (Classic) for crisp ringing without runaway DC
         const bool gChanged = (g != cachedLadG_ || classicMode != cachedLadClassic_);
-        const bool rChanged = (r != cachedLadR_);
+        const bool rChanged = (r != cachedLadR_ || classicMode != cachedLadRClassic_);
         if (rChanged) {
             cachedLadR_ = r;
-            cachedLadRPow_ = std::pow(r, 0.85);
+            cachedLadRClassic_ = classicMode;
+            const double lp24Base = std::min(1.0, r * (1.0 / 0.895));
+            const double rBase = classicMode ? r : lp24Base;
+            const double rExp = classicMode ? 0.96 : 1.45;
+            cachedLadRPow_ = std::pow(rBase, rExp);
         }
         if (gChanged) {
             cachedLadG_ = g;
             cachedLadClassic_ = classicMode;
             constexpr double gMax = 7.85; // tan(pi * 0.46) - clamp warped cutoff frequency, not G in (0, 1)
-            const double g1 = classicMode ? std::min(gMax, g * 1.18) : g;
-            const double g2 = g;
-            const double g4 = classicMode ? std::min(gMax, g * 0.86) : g;
-            const double inv1 = 1.0 / (1.0 + g1);
-            const double inv2 = classicMode ? (1.0 / (1.0 + g2)) : inv1;
-            const double inv4 = classicMode ? (1.0 / (1.0 + g4)) : inv1;
-            ladG1_ = g1 * inv1;
-            ladG2_ = g2 * inv2;
-            ladG4_ = g4 * inv4;
+            const double gScaled = classicMode ? (g * 1.22) : g;
+            const double gEff = std::min(gMax, gScaled);
+            const double inv1 = 1.0 / (1.0 + gEff);
+            ladG1_ = gEff * inv1;
+            ladG2_ = ladG1_;
+            ladG4_ = ladG1_;
             const double g34 = ladG2_ * ladG4_;
             ladS0_ = ladG2_ * g34 * inv1;
-            ladS1_ = g34 * inv2;
-            ladS2_ = ladG4_ * inv2;
-            ladS3_ = inv4;
+            ladS1_ = g34 * inv1;
+            ladS2_ = ladG4_ * inv1;
+            ladS3_ = inv1;
             ladG_ = ladG1_ * ladG2_ * g34;
         }
-        const double k = (classicMode ? 3.92 : 3.88) * cachedLadRPow_;
+        const double k = (classicMode ? 3.88 : 4.24) * cachedLadRPow_;
         if (gChanged || rChanged)
             ladInvKG_ = 1.0 / (1.0 + k * ladG_);
 
         const double S = ladS0_ * ladder_[0] + ladS1_ * ladder_[1] + ladS2_ * ladder_[2] + ladS3_ * ladder_[3];
         const double u = (x - k * S) * ladInvKG_;
-        const double satIn = classicMode ? tables::fastTanh(u * 1.25) * 0.8 : tables::fastTanh(u * 0.85) * 1.176;
+        // Preserve DSP56362 fixed-point headroom (+/-2.08..2.35) so OscMod DIST passes unclipped into resonant stages.
+        double satIn = tables::fastTanh(u * 0.48) * 2.083;
+        if (classicMode)
+            satIn = tables::fastTanh(u * 0.425) * 2.353;
 
-        auto stage = [](double input, double Gval, double &state, bool sat) noexcept -> double {
+        auto stage = [](double input, double Gval, double &state) noexcept -> double {
             const double v = (input - state) * Gval;
             const double y = v + state;
-            state = y + v;
-            if (sat) {
-                const double sy = tables::fastTanh(y * 1.1) * 0.909;
-                state = std::clamp(state, -2.5, 2.5);
-                return sy;
-            }
+            state = std::clamp(y + v, -4.0, 4.0);
             return y;
         };
 
-        const double y1 = stage(satIn, ladG1_, ladder_[0], classicMode);
-        const double y2 = stage(y1, ladG2_, ladder_[1], classicMode);
-        const double y3 = stage(y2, ladG2_, ladder_[2], classicMode);
-        const double y4 = stage(y3, ladG4_, ladder_[3], classicMode);
-        return classicMode ? (0.14 * y2 + 0.86 * y4) : y4;
+        const double y1 = stage(satIn, ladG1_, ladder_[0]);
+        const double y2 = stage(y1, ladG2_, ladder_[1]);
+        const double y3 = stage(y2, ladG2_, ladder_[2]);
+        const double y4 = stage(y3, ladG4_, ladder_[3]);
+        if (classicMode)
+            return 0.12 * y2 + 0.88 * y4;
+        return y4;
     }
 
     double processSingle(double x, double f1, double r, int type, int slope, double dist01) noexcept
@@ -315,7 +313,7 @@ private:
 
         // 5: DIST LP (fixed 12 dB LP with in-loop overdrive)
         if (type == 5)
-            return svf1_.stepDistLp(x, g, svfDamping(r), dist01, distSatEvery_);
+            return svf1_.stepDistLp(x, g, svfDamping(r), r, dist01);
 
         // 3: BR (fixed 12+12 dB Notch)
         if (type == 3) {
@@ -327,18 +325,16 @@ private:
         if (type == 2) {
             const double k = svfDamping(r);
             if (slope == 0) {
-                // Documented Manual pp. 87-88: 6 dB BP is a parametric peaking EQ (passes full spectrum + peak boost)
                 const double bp = svf1_.step(x, g, 1.8 - 1.45 * r).bp;
-                const double boost = 2.6 * r;
-                return tables::fastTanh(x + boost * bp);
+                return tables::fastTanh((1.0 - 0.34 * r) * x + (2.0 * r) * bp);
             }
             if (slope == 1) {
-                const double norm = 0.65 + 0.35 * k;
+                const double norm = 0.95 + 0.45 * k;
                 return svf1_.step(x, g, k).bp * norm;
             }
-            const double k2 = 2.0 - 1.75 * resPow75(r);
+            const double k2 = 2.0 - 1.82 * resPow75(r);
             const double s1 = svf1_.step(x, g, k2).bp;
-            return svf2_.step(s1, g, k2).bp * (0.85 + 0.4 * k2);
+            return softLimit(svf2_.step(s1, g, k2).bp * (1.85 + 0.90 * k2));
         }
 
         // 0: LP (6 / 12 / 24 dB)
@@ -349,12 +345,11 @@ private:
                 onePoleState_ = flushDn(lp1 + v);
                 if (r <= 1e-9)
                     return lp1;
-                // Subtle resonant presence when res > 0 (verified via 6dB Velocity patch res=62)
                 const double bp = svf1_.step(x, g, svfDamping(r)).bp;
-                return lp1 + 0.35 * r * bp;
+                return (lp1 / (1.0 + 1.4 * r)) + (1.30 * r) * bp;
             }
             if (slope == 1)
-                return svf1_.step(x, g, svfDamping(r)).lp;
+                return svf1_.step(x, g, svfDamping(r)).lp / (1.0 + 0.75 * r);
             return stepLadder4(x, g, r, false);
         }
 
@@ -366,13 +361,13 @@ private:
             if (r <= 1e-9)
                 return x - lp1;
             const double bp = svf1_.step(x, g, svfDamping(r)).bp;
-            return (x - lp1) + 0.35 * r * bp;
+            return ((x - lp1) / (1.0 + 1.4 * r)) + (1.35 * r) * bp;
         }
         if (slope == 1)
-            return svf1_.step(x, g, svfDamping(r)).hp;
-        const double k2 = 2.0 - 1.78 * resPow75(r);
+            return svf1_.step(x, g, svfDamping(r)).hp / (1.0 + 0.65 * r);
+        const double k2 = 2.0 - 1.90 * std::pow(r, 0.85);
         const double hp1 = svf1_.step(x, g, k2).hp;
-        return svf2_.step(hp1, g, k2).hp;
+        return svf2_.step(hp1, g, k2).hp / (1.0 + 0.75 * r * (1.0 - 0.7 * r * r));
     }
 
     double processMulti(double x, double f1, double f2, double f2Param, double r, int type) noexcept
@@ -384,21 +379,21 @@ private:
 
             // 0: LP-BP Parallel
             if (type == 0) {
-                const double lp = svf1_.step(x, g1, k).lp;
+                const double lp = svf1_.step(x, g1, k).lp / (1.0 + 0.75 * r);
                 const double bp = svf2_.step(x, g2, k).bp * (0.65 + 0.35 * k);
-                return 0.707 * (lp + bp);
+                return 0.50 * (lp + bp);
             }
-            // 1: LP-HP Parallel (matched passband polarity per Manual p. 92 plot)
+            // 1: LP-HP Parallel
             if (type == 1) {
-                const double lp = svf1_.step(x, g1, k).lp;
-                const double hp = svf2_.step(x, g2, k).hp;
-                return 0.707 * (lp + hp);
+                const double lp = svf1_.step(x, g1, k).lp / (1.0 + 0.75 * r);
+                const double hp = svf2_.step(x, g2, k).hp / (1.0 + 0.65 * r);
+                return 0.42 * (lp + hp);
             }
             // 2: HP-LP Series (F1 > F2 attenuates toward silence per Manual p. 93)
             if (type == 2) {
                 const double k2 = 2.0 - 1.75 * resPow75(r);
                 const double hp = softLimit(svf1_.step(x, g1, k2).hp);
-                return softLimit(svf2_.step(hp, g2, k2).lp);
+                return 0.44 * softLimit(svf2_.step(hp, g2, k2).lp);
             }
             // 3: BP-BP Parallel
             const double norm = 0.65 + 0.35 * k;
@@ -434,22 +429,21 @@ private:
             double y = ap_[0].step(u);
             y = ap_[1].step(y);
             ap_[2].step(y);
-            return u * (1.0 - 0.45 * fbGain);
+            return 0.46 * u * (1.0 - 0.45 * fbGain);
         }
 
-        // Multi Notch: 3 allpasses with zero-delay feed-forward + feedback (deep notches at all resonances)
+        // Multi Notch: 3 allpasses with zero-delay feed-forward + feedback and passband gain compensation
         const double fbGain = 0.85 * resPow75(r);
         const double u = softLimit((x + fbGain * S) / (1.0 - fbGain * G));
         double y = ap_[0].step(u);
         y = ap_[1].step(y);
         y = ap_[2].step(y);
-        return 0.5 * (u + y);
+        return 0.25 * (1.0 - 0.82 * fbGain) * (u + y);
     }
 
     double sr_ = 44100.0;
     double invSr_ = 1.0 / 44100.0;
     double maxFreq_ = 20000.0;
-    int distSatEvery_ = 1;
     double cachedF1_ = -1.0;
     double cachedG1_ = 0.0;
     double cachedF2_ = -1.0;
@@ -457,6 +451,7 @@ private:
     double cachedSvfR_ = -1.0;
     double cachedSvfK_ = 2.0;
     double cachedLadR_ = -1.0;
+    bool cachedLadRClassic_ = false;
     double cachedLadRPow_ = 0.0;
     double cachedLadG_ = -1.0;
     bool cachedLadClassic_ = false;

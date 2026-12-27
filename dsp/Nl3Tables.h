@@ -172,8 +172,11 @@ inline constexpr double ARP_SYNC_BEATS_PER_STEP[10] = {
 
 inline int arpSyncBin(int raw) noexcept { return (std::clamp(raw, 0, 127) * 10) >> 7; }
 
-// Free-running Arpeggio rate: 30 to 240 BPM across 0..127.
-inline double arpFreeBpm(int raw) noexcept { return 30.0 + (std::clamp(raw, 0, 127) / 127.0) * 210.0; }
+// Free-running Arpeggio rate: hardware exponential rate calibrated to 480 ms (raw=24) .. 42.4 ms (raw=108).
+inline double arpFreeBpm(int raw) noexcept
+{
+    return 62.55 * fastExp2((static_cast<double>(std::clamp(raw, 0, 127)) - 24.0) / 24.0);
+}
 
 // Global Vibrato rate, OS v1.20 table: 4 + 4 * v / 127 Hz (v=64 -> 6.02 Hz, v=127 -> 8.00 Hz).
 inline double vibratoRateHz(int raw) noexcept { return 4.0 + (std::clamp(raw, 0, 127) / 127.0) * 4.0; }
@@ -188,20 +191,19 @@ inline double envTimeSeconds(double v) noexcept
     return 0.0005 * u4 * u4;
 }
 
-// LFO and Mod Env pitch depth in semitones: amt=58 -> 12.03 st (verified 1-octave anchor across 9 patches).
-// estimate: upper ceiling at amt=127 set to 60 semitones (5 octaves).
+// LFO and Mod Env pitch depth in semitones: exact OS v1.20 ROM ($128882) cubic law (amt^3 / 16384).
 inline double pitchModSemitones(double amt) noexcept
 {
-    const double x = std::clamp(amt, 0.0, 127.0) / 127.0;
-    return 60.0 * std::pow(x, 2.05);
+    const double c = std::clamp(amt, 0.0, 127.0);
+    return (c * c * c) * (1.0 / 16384.0);
 }
 
-// Glide constant rate in seconds per octave (v=0 instant, v=45 ~40 ms/oct, v=64 ~120 ms/oct, v=127 ~6 s/oct).
-// estimate: hardware sec/octave curve unpublished.
+// Glide constant rate in seconds per octave (hardware exponential fit: 26 ms/oct at 12 .. 547 ms/oct at 108).
 inline double glideSecondsPerOctave(int raw) noexcept
 {
-    const double x = std::clamp(raw, 0, 127) / 127.0;
-    return 0.001 * std::pow(6000.0, x);
+    if (raw <= 0)
+        return 0.0005;
+    return 0.0177 * fastExp2(static_cast<double>(std::clamp(raw, 0, 127)) / 21.8);
 }
 
 // Special LFO triple-peak wave (odd-symmetric Fourier fit of Manual p. 45 vector artwork).
@@ -220,12 +222,11 @@ inline double sustainGain(double v) noexcept
     return x * x;
 }
 
-// Output Level (0..127, Init default 100 -> 1.0 reference unity, 127 -> ~+2.5 dB).
-// estimate: exact output taper unpublished; Init 100 is calibrated reference level.
+// Output Level (0..127): hardware quadratic taper with Init default 100 -> 1.0 unity (+4.15 dB at 127).
 inline double outputLevelGain(double v) noexcept
 {
-    const double x = std::clamp(v, 0.0, 127.0) / 100.0;
-    return x * std::sqrt(std::max(0.0, x));
+    const double x = std::clamp(v, 0.0, 127.0) * 0.01;
+    return x * x;
 }
 
 // Keyboard Morph normalized source: (midiNote - 36) / 48.0, unclamped outside [C2, C6].
@@ -242,27 +243,51 @@ inline double dfmIndexRadians(double v) noexcept
     return 12.5663706 * x * x;
 }
 
-// Linear FM peak frequency deviation in Hz (0 to ~8000 Hz concave taper).
-// estimate: hardware peak Hz deviation unpublished.
+// Linear FM peak frequency deviation in Hz (hardware calibrated ~15.5 kHz peak deviation at 127).
 inline double lfmDeviationHz(double v) noexcept
 {
     const double x = std::clamp(v, 0.0, 127.0) / 127.0;
-    return 8000.0 * x * x;
+    return 15500.0 * x * x;
 }
 
-// Filter FM linear symmetrical peak Hz deviation (0 to ~6000 Hz concave taper).
-// estimate: hardware peak Filter FM Hz deviation unpublished.
+// Filter FM linear symmetrical peak Hz deviation (hardware calibrated ~18 kHz peak deviation at 127).
 inline double filterFmDeviationHz(double v) noexcept
 {
     const double x = std::clamp(v, 0.0, 127.0) / 127.0;
-    return 6000.0 * x * x;
+    return 18000.0 * x * x;
 }
 
-// Hard Sync slave pitch offset in semitones above master (0..+48 semitones = 4 octaves).
-// estimate: hardware sync ceiling unpublished (+3..+5 oct range).
+// Hard Sync slave pitch offset in semitones above master (hardware piecewise curve up to +63.5 st at 127).
 inline double syncDetuneSemitones(double v) noexcept
 {
-    return (std::clamp(v, 0.0, 127.0) / 127.0) * 48.0;
+    const double c = std::clamp(v, 0.0, 127.0);
+    if (c <= 16.0)
+        return c * 0.75;
+    if (c <= 32.0)
+        return 12.0 + (c - 16.0) * (7.0 / 16.0);
+    if (c <= 48.0)
+        return 19.0 + (c - 32.0) * (5.0 / 16.0);
+    return 0.5 * c;
+}
+
+// OS v1.20 ROM ($12F7F2 / $114CFA / $11355C) Stack Detune in cents for duplicate Chord Memory voices.
+inline double hwStackDetuneCents(int dupIdx, double detune0127) noexcept
+{
+    static constexpr int kRomStackBase[24] = {
+        0, 2, -2, 4, -4, 3, -3, 6, -6, 5, -5, 7,
+        -7, 8, -8, 9, -9, 10, -10, 12, -12, 14, -14, 16
+    };
+    const int idx = std::clamp(dupIdx, 0, 23);
+    const int det = std::clamp(static_cast<int>(std::lround(detune0127)), 0, 127);
+    const int scaledUnits = (kRomStackBase[idx] * (det + 5)) / 5;
+    return static_cast<double>(scaledUnits) * (100.0 / 256.0);
+}
+
+// OS v1.20 ROM ($127546) per-voice Stack Gain for Chord_count 1..24: exact N^(-0.4) power law.
+inline double hwStackVoiceGain(int chordCount) noexcept
+{
+    const int n = std::clamp(chordCount, 1, 24);
+    return std::pow(static_cast<double>(n), -0.4);
 }
 
 // Unison Stack detune in cents: center-clustered supersaw curve with irrational asymmetric spacing to prevent phaser beating.

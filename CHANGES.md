@@ -2,6 +2,13 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## 0.3.8
+- Hardware-calibrated the synthesis engine against physical Lead 3 OS v1.20 hardware across 778 automated test cases and 5 iterative 1:1 passes over all 256 factory programs (`Bank 1: NL3 rev3` and `Bank 2: NL2 for NL3`, with Unison ensemble disabled during calibration):
+  - Calibrated filter cutoff (`12.98 Hz - 19.91 kHz`), linear Filter Envelope sustain/velocity modulation, `24 dB LP` and `Classic` ladder resonance curves, `Dist LP` high-resonance post-SVF overdrive, `BP 24 dB` / `HP 24 dB` / `Multi Notch` gain normalization, and `127.0` effective cutoff clamping.
+  - Calibrated `OscMod DIST` piecewise exponential saturation, `OscMod DM` duty-cycle comparator, Dual Sine FM / `LFM` / Filter FM depths, free-running oscillator phases, Triangle rail clipping, narrow Pulse width, 3-step `Osc 2 Noise` tap selection (`LP`/`BP`/`HP`), `16 kHz` Synced Noise clocking, and `Dual Sine + KBT Off` modulator tuning.
+  - Calibrated true 1-24 voice `Chord Memory / Stack` detune and `N^-0.4` voice gain scaling, `9.0` steps/octave LFO rate, cubic pitch-modulation depth (`amt^3 / 16384`), `-40 dB` ADSR decay/release constants, `CC 10` mono-compatible pan taper, exponential Glide/Arp free-rate curves, `90%` Arp gate length, and LSB-first 16-step Arp Mask SysEx bit ordering.
+  - Added 261-byte Program SysEx `setStateInformation` and sample-accurate live MIDI SysEx recall.
+
 ## 0.3.7
 - Display the plugin version in the bottom-right corner of the hover info bar, clear of hover text and the window resize grip.
 - Exclude Python host processes (`python`, `python3*`, `pythonw`) from last-session state persistence.

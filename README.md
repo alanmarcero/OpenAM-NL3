@@ -63,10 +63,10 @@ Because OpenAM-NL3 is a clean-room implementation without proprietary ROM extrac
 | Dual Sine FM 7 topologies, Partial/Semitone tables, `DFM` vs `LFM`, `AM->RM` 2:1 | Documented | OS v1.20 Manual pp. 69-77; verified analytically in `engine_tests`. |
 | 4x26 Morph sum-before-clamp and mode-multiplexed targets | Documented | OS v1.20 Manual pp. 29-31; verified in `engine_tests`. |
 | LFO polarity, Mod Env A/D & A/R polarity, Sliding-Window Sub-Arp, Mask | Documented | OS v1.20 Manual pp. 42-52, 97-102, 130-131; verified in `engine_tests`. |
-| `NL3 UNISON` 5-virtual-voice ensemble and `UNISON STACK` detune spread | Documented + estimated | Ensemble topology and non-zero detune floor documented; exact per-voice detune ratios in cents estimated. |
-| Filter saturation (`Classic` ladder, `Dist LP`, `DIST`/`DM` waveshaper) | Estimated | Clean-room ZDF/TPT SVF, 4-pole ladder, and tanh saturation calibrated by ear. |
-| Envelope time table (`0.5 ms - 45 s`) and concave-up `Exp Atk` | Documented endpoints, estimated curve | Endpoints and curve direction documented; intermediate polynomial estimated. |
-| `Noise` 128-seed PRNG sequence and `LP`/`BP`/`HP` noise filter Q | Estimated | Deterministic per-seed PRNG and 2-pole SVF color filter; hardware LFSR polynomial unknown. |
+| `NL3 UNISON` 5-virtual-voice ensemble, `UNISON STACK`, and 1-24 `Chord Memory / Stack` | Documented and hardware-calibrated | `Chord Memory / Stack` 1-24 voice detune ratios and `N^-0.4` voice gain calibrated against physical OS v1.20 hardware; expanded `UNISON STACK` supersaw detune spread modeled clean-room. |
+| Filter cutoff, resonance, and saturation (`24 dB LP`, `Classic`, `Dist LP`, `DIST`/`DM`) | Hardware-calibrated | Cutoff (`12.98 Hz - 19.91 kHz`), ZDF SVF / 4-pole ladder resonance, post-SVF `Dist LP` overdrive, `DIST` rail clipper, and `DM` duty-cycle comparator calibrated across 778 hardware test cases and 256 programs. |
+| Envelope times (`0.5 ms - 45 s`), LFO rate (`9.0` steps/oct), pitch mod (`amt^3 / 16384`), Glide & Arp | Hardware-calibrated | Degree-8 `-40 dB` ADSR curve, linear Filter Env sustain/velocity, exponential LFO/Glide/Arp rates, `90%` Arp gate, and LSB-first 16-step Arp Mask calibrated against OS v1.20 hardware. |
+| `Noise` 128-seed PRNG, `16 kHz` Synced Noise, and 3-step `LP`/`BP`/`HP` `Osc 2` noise SVF | Hardware-calibrated | 3-step `Osc 2` noise tap selector, SVF cutoff scaling, and `16 kHz` Synced Noise formant clocking calibrated against OS v1.20 hardware. |
 
 ## Building from source
 

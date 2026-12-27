@@ -65,14 +65,20 @@ public:
         bool expAtk = false;
     };
 
-    AdsrCoeffs computeAdsrCoeffs(double atkRaw, double decRaw, double susRaw, double relRaw, bool expAtk) const noexcept
+    AdsrCoeffs computeAdsrCoeffs(double atkRaw, double decRaw, double susRaw, double relRaw,
+                                 bool expAtk, bool linearSustain = false) const noexcept
     {
         AdsrCoeffs c;
-        c.atkInc = 1.0 / std::max(1.0, tables::envTimeSeconds(atkRaw) * sr_);
-        c.decCoeff = std::exp(-6.907755 / std::max(1.0, tables::envTimeSeconds(decRaw) * sr_));
+        c.atkInc = 1.0 / std::max(1.0, 0.90 * tables::envTimeSeconds(atkRaw) * sr_);
+        // Hardware decay/release reaches -40 dB (ln(100) = 4.605170) at envTimeSeconds(raw).
+        c.decCoeff = std::exp(-4.605170 / std::max(1.0, tables::envTimeSeconds(decRaw) * sr_));
         c.susGain = tables::sustainGain(susRaw);
+        if (linearSustain)
+            c.susGain = std::clamp(susRaw, 0.0, 127.0) / 127.0;
         c.relInf = (relRaw >= 126.5);
-        c.relCoeff = c.relInf ? 1.0 : std::exp(-6.907755 / std::max(1.0, tables::envTimeSeconds(relRaw) * sr_));
+        c.relCoeff = 1.0;
+        if (!c.relInf)
+            c.relCoeff = std::exp(-4.605170 / std::max(1.0, tables::envTimeSeconds(relRaw) * sr_));
         c.expAtk = expAtk;
         return c;
     }
@@ -140,8 +146,8 @@ public:
     {
         ModEnvCoeffs c;
         c.instantAtk = (atkRaw <= 0.5);
-        c.atkInc = 1.0 / std::max(1.0, tables::envTimeSeconds(atkRaw) * sr_);
-        c.drCoeff = std::exp(-6.907755 / std::max(1.0, tables::envTimeSeconds(drRaw) * sr_));
+        c.atkInc = 1.0 / std::max(1.0, 0.90 * tables::envTimeSeconds(atkRaw) * sr_);
+        c.drCoeff = std::exp(-4.605170 / std::max(1.0, tables::envTimeSeconds(drRaw) * sr_));
         c.expAtk = expAtk;
         c.isArMode = isArMode;
         c.repeat = repeat;

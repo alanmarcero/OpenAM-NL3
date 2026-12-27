@@ -151,6 +151,8 @@ void Nl3Engine::reset() noexcept
     monoKeyCount_ = 0;
     prevChordCount_ = 0;
     prevChordCursor_ = 0;
+    currentChordCount_ = 0;
+    polyChordAgeSamples_ = 0;
     heldPhysicalKeys_ = 0;
     physicalKeyDown_.fill(false);
     vibratoPhase_ = 0.0;
@@ -263,8 +265,9 @@ void Nl3Engine::setParam(int id, int val) noexcept
         rebuildArpHeldFromPhysical();
     }
 
-    // Live updates of NL2 / NL3 stack detune & spread on currently sounding voices
-    if (id == P_NL3_UNISON_DETUNE || id == P_NL2_UNISON_DETUNE || id == P_NL2_SPREAD)
+    // Hardware Stack Detune without NL2 Unison latches CC 53 at Note-On only (Manual p. 114).
+    const bool liveNl3Stack = (id == P_NL3_UNISON_DETUNE && prog_.core[P_NL2_UNISON] != 0);
+    if (liveNl3Stack || id == P_NL2_UNISON_DETUNE || id == P_NL2_SPREAD)
         updateHeldStackTuning();
 }
 
@@ -361,6 +364,8 @@ void Nl3Engine::releaseAllNotes(bool clearSustain) noexcept
     monoKeyCount_ = 0;
     prevChordCount_ = 0;
     prevChordCursor_ = 0;
+    currentChordCount_ = 0;
+    polyChordAgeSamples_ = 0;
     heldPhysicalKeys_ = 0;
     physicalKeyDown_.fill(false);
     heldNotesLo_ = 0;
@@ -398,6 +403,8 @@ void Nl3Engine::panic() noexcept
     monoKeyCount_ = 0;
     prevChordCount_ = 0;
     prevChordCursor_ = 0;
+    currentChordCount_ = 0;
+    polyChordAgeSamples_ = 0;
     heldPhysicalKeys_ = 0;
     physicalKeyDown_.fill(false);
     heldNotesLo_ = 0;
@@ -554,6 +561,8 @@ void Nl3Engine::noteOff(int midiNote) noexcept
     if (heldPhysicalKeys_ == 0) {
         const bool honorSustain = (sustainDown_ && prog_.core[P_ACT_SPEDAL] != 0);
         monoKeyCount_ = 0;
+        currentChordCount_ = 0;
+        polyChordAgeSamples_ = 0;
         for (auto &ln : logical_) {
             if (ln.active && ln.gateHeld)
                 releaseLogicalNote(ln, honorSustain);
@@ -720,9 +729,9 @@ void Nl3Engine::triggerMonoNote(int midiNote, int velocity) noexcept
     if (winner < 0)
         return;
 
-    // In Mono Lo/Hi, if the newly pressed key did NOT become the winner, do nothing (Manual p. 107)
+    // In Mono Lo/Hi, pressing a non-winning key does nothing even if the previous winner already released.
     LogicalNote &ln = logical_[0];
-    if (hadHeldKeys && ln.active && ln.gateHeld && winner == ln.key)
+    if (hadHeldKeys && (winner != midiNote || (ln.active && ln.gateHeld && winner == ln.key)))
         return;
 
     const int glideMode = prog_.core[P_GLIDE_MODE]; // 0=Off, 1=On, 2=Auto
@@ -756,6 +765,17 @@ void Nl3Engine::releaseMonoNote(int midiNote) noexcept
         return;
 
     if (monoKeyCount_ > 0) {
+        int prio = prog_.core[P_MONO_ALLOC];
+        if (extCfg_.notePriorityOverride >= 0)
+            prio = extCfg_.notePriorityOverride;
+        // Verified on OS v1.20 hardware: Lo/Hi priority releases the active note without retriggering lower/higher held keys.
+        if (prio != 0) {
+            if (midiNote == ln.key) {
+                const bool honorSustain = (sustainDown_ && prog_.core[P_ACT_SPEDAL] != 0);
+                releaseLogicalNote(ln, honorSustain);
+            }
+            return;
+        }
         int winVel = 100;
         const int winner = pickWinningMonoKey(winVel);
         if (winner >= 0 && winner != ln.key) {
@@ -784,15 +804,22 @@ void Nl3Engine::triggerPolyNote(int midiNote, int velocity) noexcept
             releaseLogicalNote(existing, false);
     }
 
-    // Polyphonic Legato (Manual pp. 108-109): 1-to-1 parallel replacement of latched (KB Hold / Sustain) chord notes only
+    // Polyphonic Legato (Manual pp. 108-109): 1-to-1 parallel replacement of held or latched previous chords.
     if (polyLegato) {
+        if (currentChordCount_ > 0 && polyChordAgeSamples_ >= static_cast<int>(0.05 * sr_)) {
+            prevChordSlots_ = currentChordSlots_;
+            prevChordCount_ = currentChordCount_;
+            prevChordCursor_ = 0;
+            currentChordCount_ = 0;
+            polyChordAgeSamples_ = 0;
+        }
         while (prevChordCursor_ < prevChordCount_) {
             const int targetSlot = prevChordSlots_[static_cast<size_t>(prevChordCursor_++)];
             if (targetSlot < 0 || targetSlot >= MAX_LOGICAL_NOTES)
                 continue;
             LogicalNote &ln = logical_[static_cast<size_t>(targetSlot)];
-            const bool replaceable = ln.active && !ln.gateHeld
-                && (ln.holdLatched || logicalHasSustainedVoice(ln, targetSlot));
+            const bool replaceable = ln.active
+                && (ln.gateHeld || ln.holdLatched || logicalHasSustainedVoice(ln, targetSlot));
             if (!replaceable)
                 continue;
 
@@ -803,6 +830,10 @@ void Nl3Engine::triggerPolyNote(int midiNote, int velocity) noexcept
                 if (voiceOwnedBy(vi, donorSlot, logical_[static_cast<size_t>(donorSlot)].age))
                     donor = &pool_[static_cast<size_t>(vi)];
             }
+            if (currentChordCount_ == 0)
+                polyChordAgeSamples_ = 0;
+            if (currentChordCount_ < MAX_LOGICAL_NOTES)
+                currentChordSlots_[static_cast<size_t>(currentChordCount_++)] = targetSlot;
             const bool glideActive = (glideMode != 0);
             if (ln.voiceCount > 0) {
                 retargetExpandedVoices(ln, midiNote, glideActive, true);
@@ -819,6 +850,12 @@ void Nl3Engine::triggerPolyNote(int midiNote, int velocity) noexcept
     // Standard polyphonic logical slot allocation (never reduced by stacking!)
     const int slotIdx = allocateLogicalSlot();
     LogicalNote &ln = logical_[static_cast<size_t>(slotIdx)];
+    if (polyLegato) {
+        if (currentChordCount_ == 0)
+            polyChordAgeSamples_ = 0;
+        if (currentChordCount_ < MAX_LOGICAL_NOTES)
+            currentChordSlots_[static_cast<size_t>(currentChordCount_++)] = slotIdx;
+    }
 
     // Count other currently held logical notes for Auto-Glide detection
     int otherHeld = 0;
@@ -925,7 +962,9 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
     ln.voiceCount = 0;
 
     const int logicalIdx = static_cast<int>(&ln - logical_.data());
+    // DSP56362 oscillators are free-running across the 24 voice slots (uncorrelated onset phases on stacks).
     const bool randomizePhase = (totalVoices > 1);
+    const double hwChordGain = tables::hwStackVoiceGain(chordN);
     int vSerial = 0;
     for (int c = 0; c < chordN && ln.voiceCount < totalVoices; ++c) {
         const int remaining = totalVoices - ln.voiceCount;
@@ -945,7 +984,9 @@ void Nl3Engine::spawnExpandedVoices(LogicalNote &ln, int baseKey, int velocity, 
             double detuneCents = 0.0, pan = 0.0;
             resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan, logicalIdx);
 
-            const double voiceGain = rawWeights[static_cast<size_t>(vSerial)] * invWeightNorm;
+            double voiceGain = hwChordGain;
+            if (nl2On)
+                voiceGain = rawWeights[static_cast<size_t>(vSerial)] * invWeightNorm;
             const double voiceStartPitch = glideActive
                 ? (startPitch + static_cast<double>(offsets[static_cast<size_t>(c)]))
                 : static_cast<double>(sounding);
@@ -995,7 +1036,9 @@ void Nl3Engine::resolveSlotDetunePan(const VoiceExpansionSlot &slot, bool nl2On,
 {
     detuneCents = 0.0;
     pan = 0.0;
-    if (slot.dupCount > 1)
+    if (!nl2On && slot.dupCount > 1)
+        detuneCents += tables::hwStackDetuneCents(slot.dupIdx, nl3Detune);
+    if (nl2On && slot.dupCount > 1)
         detuneCents += tables::stackDetuneCents(slot.dupIdx, slot.dupCount, nl3Detune);
     if (nl2On && extCfg_.unison.model && slot.nl2Count >= 4) {
         const auto &model = extCfg_.unison;
@@ -1037,8 +1080,11 @@ void Nl3Engine::retargetExpandedVoices(LogicalNote &ln, int newBaseKey, bool gli
         double detuneCents = 0.0;
         double pan = 0.0;
         resolveSlotDetunePan(slot, nl2On, nl3Detune, nl2Detune, nl2Spread, detuneCents, pan);
-        const double voiceGain = tables::stackVoiceRawWeight(slot.dupIdx, slot.dupCount)
-                               * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
+        double voiceGain = tables::hwStackVoiceGain(ln.voiceCount);
+        if (nl2On) {
+            voiceGain = tables::stackVoiceRawWeight(slot.dupIdx, slot.dupCount)
+                      * tables::stackVoiceRawWeight(slot.nl2Idx, slot.nl2Count) * invWeightNorm;
+        }
         pool_[static_cast<size_t>(slot.voiceIdx)].updateRetarget(
             newBaseKey, sounding, detuneCents, pan, voiceGain, glideActive, legato, prog_);
         pool_[static_cast<size_t>(slot.voiceIdx)].setMpeChannel(currentNoteChannel_);
@@ -1307,9 +1353,10 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffse
                                 + extCfg_.extraMasterTuneSemi;
     const double masterVol = std::clamp(prog_.core[P_MASTER_VOL], 0, 127) / 100.0;
     const double slotGain = masterVol * ccVolume_;
-    const double ccPanAng = (std::clamp(ccPan_, -1.0, 1.0) + 1.0) * (tables::PI * 0.25);
-    const double panGainL = std::cos(ccPanAng) * 1.41421356;
-    const double panGainR = std::sin(ccPanAng) * 1.41421356;
+    // Hardware CC 10 uses linear +6.02 dB pan law (unity 1.0 at center, 2.0 hard left/right, 0.0 opposite).
+    const double panClamped = std::clamp(ccPan_, -1.0, 1.0);
+    const double panGainL = 1.0 - panClamped;
+    const double panGainR = 1.0 + panClamped;
     if (outGainL_ < 0.0) {
         outGainL_ = slotGain * panGainL;
         outGainR_ = slotGain * panGainR;
@@ -1463,6 +1510,8 @@ void Nl3Engine::process(float *outL, float *outR, int numSamples, int blockOffse
                 : 0.0;
         }
         internalPpq_ += static_cast<double>(chunk) * beatsPerSample;
+        if (currentChordCount_ > 0 && polyChordAgeSamples_ < static_cast<int>(sr_))
+            polyChordAgeSamples_ += chunk;
 
         // Render only active voices (in ascending pool index order) and compact out finished voices.
         int writeIdx = 0;

@@ -211,6 +211,9 @@ private:
     std::array<int, MAX_LOGICAL_NOTES> prevChordSlots_ = {};
     int prevChordCount_ = 0;
     int prevChordCursor_ = 0;
+    std::array<int, MAX_LOGICAL_NOTES> currentChordSlots_ = {};
+    int currentChordCount_ = 0;
+    int polyChordAgeSamples_ = 0;
     int heldPhysicalKeys_ = 0;
     std::array<bool, 128> physicalKeyDown_ = {};
     double lastMonoPitch_ = 60.0;

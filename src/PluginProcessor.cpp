@@ -671,6 +671,23 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
             nl3::Program decoded;
             if (len == static_cast<int>(nl3::SYX_PROGRAM_SIZE)
                 && nl3::decodeSyxProgram(raw, static_cast<size_t>(len), decoded)) {
+                engine_.loadProgram(decoded, true);
+                int id = 0;
+                while (id < nl3::N_TOTAL_PARAMS) {
+                    const int paramId = id++;
+                    if (nl3::isGlobalParam(paramId))
+                        continue;
+                    const size_t idx = static_cast<size_t>(paramId);
+                    if (MidiCcMapping::isLockedEntry(midiCcEntries_[idx])) {
+                        engine_.setParam(paramId, lastAppliedVals_[idx]);
+                        continue;
+                    }
+                    const int v = decoded.getParam(paramId);
+                    hwCcOverride_[idx].store(v, std::memory_order_relaxed);
+                    lastAppliedVals_[idx] = v;
+                }
+                arpMask_.store(decoded.arpMask, std::memory_order_relaxed);
+                arpMaskLen_.store(std::clamp<int>(decoded.arpMaskLen, 1, 16), std::memory_order_relaxed);
                 pendingSyxProg_ = decoded;
                 pendingSyxReady_.store(true, std::memory_order_release);
             }
@@ -901,7 +918,7 @@ void OpenAmNl3Processor::syncLatencyOnMessageThread()
 void OpenAmNl3Processor::pollPendingAsyncUpdates()
 {
     if (pendingSyxReady_.exchange(false, std::memory_order_acq_rel)) {
-        applyProgramRespectingLocks(pendingSyxProg_, true);
+        applyProgramRespectingLocks(pendingSyxProg_, true, false);
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
         lastSession_.markDirty();
     }
@@ -998,7 +1015,7 @@ int OpenAmNl3Processor::getBankSize(int bankIdx) const noexcept
     return static_cast<int>(banks_[static_cast<size_t>(bankIdx)].programs.size());
 }
 
-void OpenAmNl3Processor::applyProgramRespectingLocks(const nl3::Program &prog, bool updateSavedSnapshot)
+void OpenAmNl3Processor::applyProgramRespectingLocks(const nl3::Program &prog, bool updateSavedSnapshot, bool pushAudioReset)
 {
     comparing_.store(false, std::memory_order_relaxed);
     {
@@ -1018,28 +1035,33 @@ void OpenAmNl3Processor::applyProgramRespectingLocks(const nl3::Program &prog, b
         const size_t idx = static_cast<size_t>(id);
         if (midiCc.isLocked(paramIds_[idx]))
             continue;
+        const int hw = hwCcOverride_[idx].load(std::memory_order_relaxed);
+        const int progVal = prog.getParam(id);
+        const int targetVal = (!pushAudioReset && hw != HW_CC_UNSET) ? hw : progVal;
         hwCcOverride_[idx].store(HW_CC_UNSET, std::memory_order_relaxed);
         midiCc.clearOverride(paramIds_[idx]);
         if (auto *p = apvts.getParameter(paramIds_[idx])) {
-            const float norm = p->convertTo0to1(static_cast<float>(prog.getParam(id)));
+            const float norm = p->convertTo0to1(static_cast<float>(targetVal));
             p->setValueNotifyingHost(norm);
         }
     }
 
-    // Gracefully release active notes & reset mono/arp/legato state on program recall
-    pushCommand({CMD_RELEASE_ALL, 0, 0, {}});
+    if (pushAudioReset) {
+        // Gracefully release active notes & reset mono/arp/legato state on program recall
+        pushCommand({CMD_RELEASE_ALL, 0, 0, {}});
 
-    AudioCommand maskCmd;
-    maskCmd.type = CMD_ARP_MASK;
-    maskCmd.arg1 = prog.arpMask;
-    maskCmd.arg2 = std::clamp<int>(prog.arpMaskLen, 1, 16);
-    pushCommand(maskCmd);
+        AudioCommand maskCmd;
+        maskCmd.type = CMD_ARP_MASK;
+        maskCmd.arg1 = prog.arpMask;
+        maskCmd.arg2 = std::clamp<int>(prog.arpMaskLen, 1, 16);
+        pushCommand(maskCmd);
 
-    AudioCommand chordCmd;
-    chordCmd.type = CMD_CHORD_MEM;
-    chordCmd.arg1 = prog.chordCount;
-    chordCmd.chord = prog.chordPositions;
-    pushCommand(chordCmd);
+        AudioCommand chordCmd;
+        chordCmd.type = CMD_CHORD_MEM;
+        chordCmd.arg1 = prog.chordCount;
+        chordCmd.chord = prog.chordPositions;
+        pushCommand(chordCmd);
+    }
 
     if (updateSavedSnapshot) {
         const nl3::Program postSnap = getCurrentProgramSnapshot();
@@ -1550,6 +1572,21 @@ void OpenAmNl3Processor::setStateInformation(const void *data, int sizeInBytes)
 {
     if (lastSession_.shouldIgnoreIncomingState())
         return;
+
+    if (data != nullptr && sizeInBytes == static_cast<int>(nl3::SYX_PROGRAM_SIZE)) {
+        const auto *bytes = static_cast<const uint8_t *>(data);
+        nl3::Program decoded;
+        if (nl3::decodeSyxProgram(bytes, nl3::SYX_PROGRAM_SIZE, decoded)) {
+            if (bytes[38] >= 16 && bytes[38] <= nl3::MAX_CHORD_NOTES) {
+                decoded.chordCount = bytes[38];
+                decoded.chordPositions.fill(0);
+            }
+            auto suppressDirty = lastSession_.suppressMarkingDirty();
+            applyProgramRespectingLocks(decoded, true);
+            pendingFullSync_.store(true, std::memory_order_release);
+            return;
+        }
+    }
 
     auto xml = getXmlFromBinary(data, sizeInBytes);
     if (xml == nullptr || !xml->hasTagName(apvts.state.getType()))
