@@ -67,6 +67,16 @@ Both plugins model the Lead 3 (OS v1.20) and ship with the same 256 programs (`B
 | Multitimbrality and outputs | Single-slot Program architecture, single stereo output | 4-slot Performance architecture (`Slots A-D`), `Out A/B (Main)` + `Out C/D (Aux)` stereo buses, 704 KB Flash persistence |
 | Host automation and visual editing | All 220 parameters (116 core + `4 x 26` Morph matrix) directly host-automatable with sample-accurate response across 3 visual `EDIT` views | 37 host parameters (20 synthesis CCs streamed over emulated 31.25-kbps UART; deep editing via hardware encoders + HD44780 LCD, plus Silicon Hardware Inspector) |
 
+### Voice budget and stacking
+
+`OpenAM-NL3-HW` runs the unmodified OS v1.20 voice allocator across 6 emulated DSP56362 chips (4 voices per DSP = 24 hardware voices total):
+
+- True hardware stacking (`Shift + Stack` / Chord Memory or layering Performance `Slots A-D`) draws from that 24-voice pool. A 4-voice stack uses 4 DSP voices per key, giving 6 simultaneous stacked notes total (holding 1 stacked key uses 4 voices and leaves 20 voices, or 5 more stacked keys, before voice stealing).
+- Front-panel `Unison` adds the Lead 3's native 5 detuned virtual voices per note (2L / 1C / 2R) with zero extra voice cost, keeping full 24-note polyphony.
+- Post-DAC `Analog Unison` (`2-12` voices) processes the stereo output after the DAC stage, also leaving all 24 hardware voices available.
+
+`OpenAM-NL3` separates note polyphony from per-note voice stacking with a pre-allocated 576-voice pool (`24 logical notes x 24 stacked voices`), so a 4-voice (or 24-voice) true per-voice oscillator/filter/FM stack still plays up to 24 simultaneous notes, and can run together with the zero-voice-cost `NL3 UNISON` ensemble.
+
 ### Physical hardware A/B benchmark (778 cases across 9 suites)
 
 Both plugins were measured against 44.1 kHz / 24-bit captures of a physical Lead 3 running OS v1.20 (`CC 16` front-panel Unison chorus forced off everywhere so deterministic synthesis and true `1-24` voice `Chord Memory / Stack` are compared cleanly). The `0-100` match score combines spectral RMSE, STFT log-spectral distance, amplitude envelope RMSE, relative level, spectral centroid, and pitch tracking (free-running oscillator and LFO phases across separate takes naturally bound multi-oscillator patch scores below `100`):
