@@ -2,6 +2,10 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## 0.3.7
+- Display the plugin version in the bottom-right corner of the hover info bar, clear of hover text and the window resize grip.
+- Exclude Python host processes (`python`, `python3*`, `pythonw`) from last-session state persistence.
+
 ## 0.3.6
 - Widened the `OSC 2` `Modulator` pill under the Pitch 7-segment display so the full label renders without truncation, and fixed LCD/7-segment dirty repaint bounds and EDIT-view knob drag scaling.
 - Direct value entry round-trips all 220 parameters (including `C` center input), and resetting to default clears both mapped and hardware-chart MIDI CC overrides.

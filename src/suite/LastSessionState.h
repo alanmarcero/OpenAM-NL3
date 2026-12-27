@@ -247,6 +247,9 @@ public:
             || exeLower.contains("lv2_helper")
             || exeLower == "auval"
             || exeLower == "auvaltool"
+            || exeLower == "python"
+            || exeLower == "pythonw"
+            || exeLower.startsWith("python3")
             || exeLower.contains("pluginval")
             || exeLower.contains("clap-validator")
             || exeLower.contains("vst3plugintesthost")

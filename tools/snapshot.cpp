@@ -361,6 +361,24 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
         }
     }
 
+    // HoverInfoBar shows the plugin version from VERSION (via JucePlugin_VersionString)
+    {
+        const auto &kids = ed.getChildren();
+        const auto it = std::find_if(kids.begin(), kids.end(), [](juce::Component *child) {
+            return dynamic_cast<suite::HoverInfoBar *>(child) != nullptr;
+        });
+        suite::HoverInfoBar *hoverBar = nullptr;
+        if (it != kids.end())
+            hoverBar = dynamic_cast<suite::HoverInfoBar *>(*it);
+        juce::String actualVersion;
+        if (hoverBar != nullptr)
+            actualVersion = hoverBar->versionText();
+        const juce::String expectedVersion = "v" JucePlugin_VersionString;
+        std::printf("    HoverInfoBar version: '%s'\n", actualVersion.toRawUTF8());
+        check(hoverBar != nullptr && actualVersion == expectedVersion && expectedVersion.length() >= 6,
+              "HoverInfoBar must show version " + expectedVersion);
+    }
+
     // A right-click on a knob opens its menu at the knob, not at the panel edge
     {
         ed.setActivePage(0);
@@ -524,6 +542,11 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     for (const char *validator : {"auval", "auvaltool", "pluginval", "vst3plugintesthost"})
         check(suite::LastSessionState::isPluginHelperProcessName(validator),
               juce::String("LastSessionState must stay off in ") + validator);
+    check(suite::LastSessionState::isPluginHelperProcessName("python")
+              && suite::LastSessionState::isPluginHelperProcessName("python3")
+              && suite::LastSessionState::isPluginHelperProcessName("python3.12")
+              && suite::LastSessionState::isPluginHelperProcessName("pythonw"),
+          "LastSessionState must stay off in Python hosts");
 
     // 4b. Last-session restart persistence (simulated DAW reset / Standalone restart in isolated temp file)
     {
