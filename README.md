@@ -46,6 +46,18 @@ EDIT View 3 (Voice, Arpeggiator, Chord Memory, Global):
 
 See [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) for gallery details.
 
+## Formats and installation
+
+Install automatically with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest), or download an archive from [Releases](https://github.com/alanmarcero/OpenAM-NL3/releases/latest) and copy the plugin bundle to your system folder:
+
+| Platform | Formats | Standard plugin location |
+|---|---|---|
+| Windows | VST3, CLAP, Standalone | `C:\Program Files\Common Files\VST3\` |
+| macOS | VST3, AU, CLAP, Standalone | `~/Library/Audio/Plug-Ins/VST3/` and `~/Library/Audio/Plug-Ins/Components/` |
+| Linux | VST3, LV2, CLAP, Standalone | `~/.vst3/` and `~/.lv2/` |
+
+User `.oamnl3`, `.syx`, and `.mid` programs load from `Documents/OpenAM-NL3/Programs`.
+
 ## Presets, SysEx, and MIDI
 
 - Ships with 256 pre-loaded programs compiled into the binary: `Bank 1: NL3 rev3` (`presets/Alan_M_NL3_rev3.syx`, `1:001-1:128`) and `Bank 2: NL2 for NL3` (`presets/Alan_M_NL2_for_NL3.syx`, `2:001-2:128`).
