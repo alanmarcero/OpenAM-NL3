@@ -8,7 +8,7 @@ Independent clean-room project: unaffiliated with and unendorsed by the original
 
 ![OpenAM-NL3 front panel](docs/screenshots/preview.png)
 
-[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
+[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
 ## Features
 
@@ -48,7 +48,7 @@ See [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) for gallery details.
 
 ## Formats and installation
 
-Install automatically with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest), or download an archive from [Releases](https://github.com/alanmarcero/OpenAM-NL3/releases/latest) and copy the plugin bundle to your system folder:
+Install automatically with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest), or download an archive from [Releases](https://github.com/alanmarcero/OpenAM-NL3/releases/latest) and copy the plugin bundle to your system folder:
 
 | Platform | Formats | Standard plugin location |
 |---|---|---|
