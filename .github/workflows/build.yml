@@ -9,7 +9,7 @@ on:
     inputs:
       mac_runner:
         description: macOS runner image
-        default: macos-15-intel
+        default: macos-15
       only_mac:
         description: Build macOS only
         type: boolean
@@ -23,7 +23,7 @@ permissions:
 
 env:
   LINUX_DEPS: >-
-    libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev
+    zip xvfb libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev
     libxcomposite-dev libxrender-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
 
 concurrency:
@@ -40,7 +40,7 @@ jobs:
       - id: m
         shell: bash
         env:
-          MAC_RUNNER: ${{ inputs.mac_runner || 'macos-15-intel' }}
+          MAC_RUNNER: ${{ inputs.mac_runner || 'macos-15' }}
           ONLY_MAC: ${{ inputs.only_mac && 'true' || 'false' }}
           WANT_MAC: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.pull_request.labels.*.name, 'mac') || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
         run: |
@@ -67,6 +67,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
       - name: Build unit tests
         run: cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release && cmake --build build-tests --parallel 4
       - name: Run SysEx, MIDI, and Engine tests
@@ -85,6 +87,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -184,12 +188,13 @@ jobs:
           if [ -e "$a/CLAP/OpenAM-NL3.clap" ]; then cp -R "$a/CLAP/OpenAM-NL3.clap" "$o/"; fi
           cp README.md LICENSE fonts/OFL-*.txt "$o/"
           tar -czf "$o.tar.gz" "$o"
+          zip -rq "$o.zip" "$o"
 
       - name: Stamp version in package filenames
         shell: bash
         run: |
           v=$(tr -d ' \r\n' < VERSION)
-          for f in OpenAM-NL3-Windows.zip OpenAM-NL3-macOS.zip OpenAM-NL3-macOS.tar.gz OpenAM-NL3-Linux.tar.gz; do
+          for f in OpenAM-NL3-Windows.zip OpenAM-NL3-macOS.zip OpenAM-NL3-macOS.tar.gz OpenAM-NL3-Linux.zip OpenAM-NL3-Linux.tar.gz; do
             [ -e "$f" ] || continue
             mv -v "$f" "${f%-*}-$v-${f##*-}"
           done
