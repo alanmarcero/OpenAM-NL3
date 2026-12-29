@@ -2,6 +2,9 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## 0.4.0
+- Reduced real-time synthesis and stereo ensemble CPU load by over 2x through ClangCL `-O3` vectorization on Windows, per-oscillator Pulse duty and Sine feedback power-law caching, Noise SVF and Multi-filter normalization reciprocal caching, half-angle Pade `[7/6]` cutoff prewarping, inactive-modulation voice routing fast paths, and combined stereo-weighted Hermite ensemble delay interpolation.
+
 ## 0.3.8
 - Hardware-calibrated the synthesis engine against physical Lead 3 OS v1.20 hardware across 778 automated test cases and 5 iterative 1:1 passes over all 256 factory programs (`Bank 1: NL3 rev3` and `Bank 2: NL2 for NL3`, with Unison ensemble disabled during calibration):
   - Calibrated filter cutoff (`12.98 Hz - 19.91 kHz`), linear Filter Envelope sustain/velocity modulation, `24 dB LP` and `Classic` ladder resonance curves, `Dist LP` high-resonance post-SVF overdrive, `BP 24 dB` / `HP 24 dB` / `Multi Notch` gain normalization, and `127.0` effective cutoff clamping.

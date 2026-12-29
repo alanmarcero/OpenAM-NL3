@@ -380,6 +380,7 @@ public:
             const bool needLfo2Wave = !lfo2Mono && (lfo2AmtCached_ > 0.0);
             // A modulation that returns to 0 writes the base value once more.
             bool shape1Dirty = false, shape2Dirty = false, filt2Dirty = false, resDirty = false;
+            bool oscModDirty = false, oscMixDirty = false;
 
             for (int k = 0; k < step; ++k) {
                 const int sIdx = idx + k;
@@ -447,28 +448,30 @@ public:
                 double preAmpGain = 1.0;
                 double lfoPan = 0.0;
 
-                auto routeCommon = [&](int dest, double val) noexcept {
-                    if (val == 0.0)
-                        return;
-                    if (dest == 0 || dest == 2) osc1PitchSemi += val;
-                    if (dest == 1 || dest == 2) osc2PitchSemi += val;
-                    if (dest == 3 || dest == 5) filt1Mod += val;
-                    if (dest == 4 || dest == 5) filt2Mod += val;
-                    if (dest == 6 || dest == 8) shape1Mod += val;
-                    if (dest == 7 || dest == 8) shape2Mod += val;
-                    if (dest == 9) oscModOffset += val;
-                };
+                if (lfo1Mod != 0.0 || lfo2Mod != 0.0 || menvMod != 0.0 || (lfo1Dest == 11 && !muteLfo1)) {
+                    auto routeCommon = [&](int dest, double val) noexcept {
+                        if (val == 0.0)
+                            return;
+                        if (dest == 0 || dest == 2) osc1PitchSemi += val;
+                        if (dest == 1 || dest == 2) osc2PitchSemi += val;
+                        if (dest == 3 || dest == 5) filt1Mod += val;
+                        if (dest == 4 || dest == 5) filt2Mod += val;
+                        if (dest == 6 || dest == 8) shape1Mod += val;
+                        if (dest == 7 || dest == 8) shape2Mod += val;
+                        if (dest == 9) oscModOffset += val;
+                    };
 
-                routeCommon(lfo1Dest, lfo1Mod);
-                if (lfo1Dest == 10) oscMixOffset += lfo1Mod;
-                if (lfo1Dest == 11) preAmpGain = lfo1Mod;
+                    routeCommon(lfo1Dest, lfo1Mod);
+                    if (lfo1Dest == 10) oscMixOffset += lfo1Mod;
+                    if (lfo1Dest == 11) preAmpGain = lfo1Mod;
 
-                routeCommon(lfo2Dest, lfo2Mod);
-                if (lfo2Dest == 10) resOffset += lfo2Mod;
-                if (lfo2Dest == 11) lfoPan = lfo2Mod;
+                    routeCommon(lfo2Dest, lfo2Mod);
+                    if (lfo2Dest == 10) resOffset += lfo2Mod;
+                    if (lfo2Dest == 11) lfoPan = lfo2Mod;
 
-                routeCommon(menvDest, menvMod);
-                if (menvDest == 10) oscMixOffset += menvMod;
+                    routeCommon(menvDest, menvMod);
+                    if (menvDest == 10) oscMixOffset += menvMod;
+                }
 
                 const double commonNote = currentPitch_ + voiceNoteOffsetSemi_ + octaveShiftSemi
                                         + ctx.pitchBendSemi + mpePitchBendSemi_ + vibBuf[sIdx] + ctx.masterTuneSemi
@@ -506,8 +509,14 @@ public:
                     if (ctx.s2Target == P_OSC2_NOISE_SEED) oi.osc2NoiseSeed = effS2;
                     if (ctx.s2Target == P_OSC2_FM_AMT) oi.osc2FmAmt = effS2;
                 }
-                oi.oscModAmt = std::clamp(morphCached_.slotVal[MS_OSCMOD] + oscModOffset, 0.0, 127.0);
-                oi.oscMix = std::clamp(morphCached_.slotVal[MS_OSCMIX] + oscMixOffset, 0.0, 127.0);
+                if (oscModOffset != 0.0 || oscModDirty) {
+                    oscModDirty = (oscModOffset != 0.0);
+                    oi.oscModAmt = std::clamp(morphCached_.slotVal[MS_OSCMOD] + oscModOffset, 0.0, 127.0);
+                }
+                if (oscMixOffset != 0.0 || oscMixDirty) {
+                    oscMixDirty = (oscMixOffset != 0.0);
+                    oi.oscMix = std::clamp(morphCached_.slotVal[MS_OSCMIX] + oscMixOffset, 0.0, 127.0);
+                }
 
                 if (needFiltUpdate || filt1Mod != 0.0 || filt2Mod != 0.0) {
                     if (filtSlewing) {

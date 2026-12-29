@@ -73,6 +73,11 @@ public:
         cachedDsCarrier_ = -1.0e9;
         cachedSync1Tune_ = -1.0;
         cachedSync2Tune_ = -1.0;
+        cachedOsc1ShapeDuty_ = -1.0;
+        cachedOsc1ShapeBeta_ = -1.0;
+        cachedOsc2ShapeDuty_ = -1.0;
+        cachedOsc2ShapeBeta_ = -1.0;
+        cachedOscMixVal_ = -1.0;
     }
 
     void reset(uint32_t seedOffset, bool randomizePhase = false) noexcept
@@ -128,7 +133,14 @@ public:
     {
         const double f1 = std::clamp(in.osc1FreqHz, 0.5, sr_ * 0.45);
         const double effModAmt = in.muteOscMod ? 0.0 : std::clamp(in.oscModAmt, 0.0, 127.0);
-        const double mix = std::clamp(in.oscMix, 0.0, 127.0) * (1.0 / 127.0);
+        if (in.oscMix != cachedOscMixVal_) {
+            cachedOscMixVal_ = in.oscMix;
+            cachedMix01_ = std::clamp(in.oscMix, 0.0, 127.0) * (1.0 / 127.0);
+            const double invMix = 1.0 - cachedMix01_;
+            cachedMixG1_ = 1.0 - cachedMix01_ * cachedMix01_;
+            cachedMixG2_ = 1.0 - invMix * invMix;
+        }
+        const double mix = cachedMix01_;
         const bool osc2Audible = (mix > 0.0 && in.oscMixNoise == 0)
                               || (in.filtBypass != 0 && in.oscMixNoise == 0);
         const bool osc2Modulates = (effModAmt > 0.0 && in.oscModType >= 2);
@@ -210,9 +222,8 @@ public:
         };
 
         // Hardware parabolic OscMix taper preserves equal power at center (mix = 0.5 -> g1 = g2 = 0.75).
-        const double invMix = 1.0 - mix;
-        const double g1 = 1.0 - mix * mix;
-        const double g2 = 1.0 - invMix * invMix;
+        const double g1 = cachedMixG1_;
+        const double g2 = cachedMixG2_;
         if (in.filtBypass == 0) {
             const double mixed = g1 * osc1Out + g2 * mixRight;
             res.toFilter = applyPostMixMod(mixed);
@@ -304,7 +315,7 @@ private:
         return tables::fastSin(tables::TWO_PI * ph);
     }
 
-    static inline double evalWaveSimple(int wave, double ph, double dt, double shape01,
+    static inline double evalWaveSimple(int wave, double ph, double dt, double shape01, double pulseDuty,
                                         double dirSign = 1.0, bool skipPostZero = false, double maxLook = 1.0) noexcept
     {
         if (wave == 0) {
@@ -312,11 +323,10 @@ private:
             return raw + dirSign * polyBlep(ph, dt, skipPostZero, maxLook);
         }
         if (wave == 1) {
-            const double duty = std::max(0.00085, 0.50 * (1.0 - std::pow(shape01, 1.40)));
-            double s = (ph < duty) ? 1.0 : -1.0;
+            double s = (ph < pulseDuty) ? 1.0 : -1.0;
             s += dirSign * polyBlep(ph, dt, skipPostZero, maxLook);
-            s -= dirSign * polyBlep(wrap01(ph - duty), dt, false, maxLook);
-            const double dc = 2.0 * duty - 1.0;
+            s -= dirSign * polyBlep(wrap01(ph - pulseDuty), dt, false, maxLook);
+            const double dc = 2.0 * pulseDuty - 1.0;
             return s - dc;
         }
         if (wave == 2) {
@@ -417,7 +427,8 @@ private:
                 ? std::clamp((nextSync - std::floor(nextSync)) / masterDt, 0.0, 1.0)
                 : 0.0;
             const double alpha = 1.0 - d;
-            double out = evalWaveSimple(wave, evalPh, slaveDt, 0.0, 1.0, syncSkip1_, resetSlave ? alpha : 1.0) + syncBlep1_;
+            const double maxLook = resetSlave ? alpha : 1.0;
+            double out = evalWaveSimple(wave, evalPh, slaveDt, 0.0, 0.50, 1.0, syncSkip1_, maxLook) + syncBlep1_;
             syncBlep1_ = 0.0;
             syncSkip1_ = false;
             osc1SyncPhase_ = nextSync;
@@ -438,17 +449,25 @@ private:
         // Standard Waves 0..3 (Saw, Pulse, Tri, Sine w/ self-feedback)
         const double instDt = std::clamp((f1 + extLfmHz) * invSr_, -0.45, 0.45);
         osc1Phase_ = wrap01(osc1Phase_ + instDt);
-        const double shape01 = std::clamp(in.osc1Shape, 0.0, 127.0) / 127.0;
+        const double shape01 = std::clamp(in.osc1Shape, 0.0, 127.0) * (1.0 / 127.0);
         if (wave == 3) {
-            const double beta = 1.15 * std::pow(shape01, 1.35);
+            if (in.osc1Shape != cachedOsc1ShapeBeta_) {
+                cachedOsc1ShapeBeta_ = in.osc1Shape;
+                cachedOsc1Beta_ = 1.15 * std::pow(shape01, 1.35);
+            }
             const double fb = 0.5 * (osc1SineFb1_ + osc1SineFb2_);
-            const double y = tables::fastSin(tables::TWO_PI * osc1Phase_ + beta * fb + extDfmRad);
+            const double y = tables::fastSin(tables::TWO_PI * osc1Phase_ + cachedOsc1Beta_ * fb + extDfmRad);
             osc1SineFb2_ = osc1SineFb1_;
             osc1SineFb1_ = y;
             return y;
         }
+        if (wave == 1 && in.osc1Shape != cachedOsc1ShapeDuty_) {
+            cachedOsc1ShapeDuty_ = in.osc1Shape;
+            cachedOsc1Duty_ = std::max(0.00085, 0.50 * (1.0 - std::pow(shape01, 1.40)));
+        }
         const double evalPh = wrap01(osc1Phase_ + extDfmRad * (1.0 / tables::TWO_PI));
-        return evalWaveSimple(wave, evalPh, std::abs(instDt), shape01, instDt >= 0.0 ? 1.0 : -1.0);
+        const double dirSign = instDt >= 0.0 ? 1.0 : -1.0;
+        return evalWaveSimple(wave, evalPh, std::abs(instDt), shape01, cachedOsc1Duty_, dirSign);
     }
 
     double renderOsc2(const OscModInputs &in, double /*f1*/) noexcept
@@ -548,25 +567,29 @@ private:
                 return syncNoise2Val_;
             }
             const double white = nextWhite(rng2_) * noiseSrScale_ * 0.21;
+            bool noise2Dirty = false;
             if (in.osc2NoiseFreq != cachedNoise2Freq_) {
                 cachedNoise2Freq_ = in.osc2NoiseFreq;
                 // Hardware DSP56362 runs the Osc 2 Noise SVF one octave below Filter 1's 2x table, floored near 115 Hz.
                 const double fc = std::clamp(std::max(115.0, 0.5 * tables::filterCutoffHz(in.osc2NoiseFreq)), 20.0, sr_ * 0.45);
                 cachedNoise2G_ = std::tan(tables::PI * fc * invSr_);
+                noise2Dirty = true;
             }
             if (in.osc2Shape != cachedNoise2Shape_) {
                 cachedNoise2Shape_ = in.osc2Shape;
-                const double res01 = std::clamp(in.osc2Shape, 0.0, 127.0) / 127.0;
+                const double res01 = std::clamp(in.osc2Shape, 0.0, 127.0) * (1.0 / 127.0);
                 cachedNoise2K_ = 2.0 - 1.88 * std::pow(res01, 0.65);
+                noise2Dirty = true;
             }
-            const double g = cachedNoise2G_;
+            if (noise2Dirty) {
+                cachedNoise2A1_ = 1.0 / (1.0 + cachedNoise2G_ * (cachedNoise2G_ + cachedNoise2K_));
+                cachedNoise2A2_ = cachedNoise2G_ * cachedNoise2A1_;
+                cachedNoise2A3_ = cachedNoise2G_ * cachedNoise2A2_;
+            }
             const double k = cachedNoise2K_;
-            const double a1 = 1.0 / (1.0 + g * (g + k));
-            const double a2 = g * a1;
-            const double a3 = g * a2;
             const double v3 = white - osc2NoiseIc2_;
-            const double v1 = a1 * osc2NoiseIc1_ + a2 * v3;
-            const double v2 = osc2NoiseIc2_ + a2 * osc2NoiseIc1_ + a3 * v3;
+            const double v1 = cachedNoise2A1_ * osc2NoiseIc1_ + cachedNoise2A2_ * v3;
+            const double v2 = osc2NoiseIc2_ + cachedNoise2A2_ * osc2NoiseIc1_ + cachedNoise2A3_ * v3;
             osc2NoiseIc1_ = flushDn(2.0 * v1 - osc2NoiseIc1_);
             osc2NoiseIc2_ = flushDn(2.0 * v2 - osc2NoiseIc2_);
             // Hardware quantizes Fine into 3 discrete SVF taps: 0..42 = LP, 43..85 = BP, 86..127 = HP.
@@ -593,7 +616,8 @@ private:
                 ? std::clamp((nextSync - std::floor(nextSync)) / masterDt, 0.0, 1.0)
                 : 0.0;
             const double alpha = 1.0 - d;
-            double out = evalWaveSimple(wave, osc2Phase_, slaveDt, 0.0, 1.0, syncSkip2_, resetSlave ? alpha : 1.0) + syncBlep2_;
+            const double maxLook = resetSlave ? alpha : 1.0;
+            double out = evalWaveSimple(wave, osc2Phase_, slaveDt, 0.0, 0.50, 1.0, syncSkip2_, maxLook) + syncBlep2_;
             syncBlep2_ = 0.0;
             syncSkip2_ = false;
             osc2SyncPhase_ = nextSync;
@@ -614,16 +638,23 @@ private:
         // Standard Waves 0..3 on Osc 2
         const double dt = std::clamp(f2 * invSr_, 0.0, 0.45);
         osc2Phase_ = wrap01(osc2Phase_ + dt);
-        const double shape01 = std::clamp(in.osc2Shape, 0.0, 127.0) / 127.0;
+        const double shape01 = std::clamp(in.osc2Shape, 0.0, 127.0) * (1.0 / 127.0);
         if (wave == 3) {
-            const double beta = 1.15 * std::pow(shape01, 1.35);
+            if (in.osc2Shape != cachedOsc2ShapeBeta_) {
+                cachedOsc2ShapeBeta_ = in.osc2Shape;
+                cachedOsc2Beta_ = 1.15 * std::pow(shape01, 1.35);
+            }
             const double fb = 0.5 * (osc2SineFb1_ + osc2SineFb2_);
-            const double y = tables::fastSin(tables::TWO_PI * osc2Phase_ + beta * fb);
+            const double y = tables::fastSin(tables::TWO_PI * osc2Phase_ + cachedOsc2Beta_ * fb);
             osc2SineFb2_ = osc2SineFb1_;
             osc2SineFb1_ = y;
             return y;
         }
-        return evalWaveSimple(wave, osc2Phase_, dt, shape01);
+        if (wave == 1 && in.osc2Shape != cachedOsc2ShapeDuty_) {
+            cachedOsc2ShapeDuty_ = in.osc2Shape;
+            cachedOsc2Duty_ = std::max(0.00085, 0.50 * (1.0 - std::pow(shape01, 1.40)));
+        }
+        return evalWaveSimple(wave, osc2Phase_, dt, shape01, cachedOsc2Duty_);
     }
 
     static inline double flushDn(double x) noexcept { return std::abs(x) < 1e-30 ? 0.0 : x; }
@@ -653,6 +684,21 @@ private:
     double cachedNoise2G_ = 0.1;
     double cachedNoise2Shape_ = -1.0;
     double cachedNoise2K_ = 2.0;
+    double cachedNoise2A1_ = 0.0;
+    double cachedNoise2A2_ = 0.0;
+    double cachedNoise2A3_ = 0.0;
+    double cachedOsc1ShapeDuty_ = -1.0;
+    double cachedOsc1Duty_ = 0.50;
+    double cachedOsc1ShapeBeta_ = -1.0;
+    double cachedOsc1Beta_ = 0.0;
+    double cachedOsc2ShapeDuty_ = -1.0;
+    double cachedOsc2Duty_ = 0.50;
+    double cachedOsc2ShapeBeta_ = -1.0;
+    double cachedOsc2Beta_ = 0.0;
+    double cachedOscMixVal_ = -1.0;
+    double cachedMix01_ = 0.50;
+    double cachedMixG1_ = 0.75;
+    double cachedMixG2_ = 0.75;
     double syncBlep1_ = 0.0;
     double syncBlep2_ = 0.0;
     bool syncSkip1_ = false;

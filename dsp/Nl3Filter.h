@@ -34,6 +34,8 @@ public:
         cachedF1_ = -1.0;
         cachedF2_ = -1.0;
         cachedLadG_ = -1.0;
+        cachedSvfR_ = -1.0;
+        cachedR85_ = -1.0;
         for (auto &ap : ap_)
             ap.invalidate();
     }
@@ -195,6 +197,13 @@ private:
             const double x2 = x * x;
             return x * (945.0 - x2 * (105.0 - x2)) / (945.0 - x2 * (420.0 - 15.0 * x2));
         }
+        if (x <= 1.45) {
+            const double h = 0.5 * x;
+            const double h2 = h * h;
+            const double t = h * (135135.0 + h2 * (-17325.0 + h2 * (378.0 - h2)))
+                               / (135135.0 + h2 * (-62370.0 + h2 * (3150.0 - 28.0 * h2)));
+            return (2.0 * t) / (1.0 - t * t);
+        }
         return std::tan(x);
     }
 
@@ -241,8 +250,20 @@ private:
         if (r != cachedSvfR_) {
             cachedSvfR_ = r;
             cachedSvfK_ = 2.0 - 1.93 * std::pow(r, 0.72);
+            cachedInvLp75_ = 1.0 / (1.0 + 0.75 * r);
+            cachedInvHp65_ = 1.0 / (1.0 + 0.65 * r);
+            cachedBpMultiNorm_ = 0.65 + 0.35 * cachedSvfK_;
         }
         return cachedSvfK_;
+    }
+
+    void updateHp24Res(double r) noexcept
+    {
+        if (r == cachedR85_)
+            return;
+        cachedR85_ = r;
+        cachedK2Hp24_ = 2.0 - 1.90 * std::pow(r, 0.85);
+        cachedInvHp24Norm_ = 1.0 / (1.0 + 0.75 * r * (1.0 - 0.7 * r * r));
     }
 
     double stepLadder4(double x, double g, double r, bool classicMode) noexcept
@@ -348,8 +369,10 @@ private:
                 const double bp = svf1_.step(x, g, svfDamping(r)).bp;
                 return (lp1 / (1.0 + 1.4 * r)) + (1.30 * r) * bp;
             }
-            if (slope == 1)
-                return svf1_.step(x, g, svfDamping(r)).lp / (1.0 + 0.75 * r);
+            if (slope == 1) {
+                const double k = svfDamping(r);
+                return svf1_.step(x, g, k).lp * cachedInvLp75_;
+            }
             return stepLadder4(x, g, r, false);
         }
 
@@ -363,11 +386,13 @@ private:
             const double bp = svf1_.step(x, g, svfDamping(r)).bp;
             return ((x - lp1) / (1.0 + 1.4 * r)) + (1.35 * r) * bp;
         }
-        if (slope == 1)
-            return svf1_.step(x, g, svfDamping(r)).hp / (1.0 + 0.65 * r);
-        const double k2 = 2.0 - 1.90 * std::pow(r, 0.85);
-        const double hp1 = svf1_.step(x, g, k2).hp;
-        return svf2_.step(hp1, g, k2).hp / (1.0 + 0.75 * r * (1.0 - 0.7 * r * r));
+        if (slope == 1) {
+            const double k = svfDamping(r);
+            return svf1_.step(x, g, k).hp * cachedInvHp65_;
+        }
+        updateHp24Res(r);
+        const double hp1 = svf1_.step(x, g, cachedK2Hp24_).hp;
+        return svf2_.step(hp1, g, cachedK2Hp24_).hp * cachedInvHp24Norm_;
     }
 
     double processMulti(double x, double f1, double f2, double f2Param, double r, int type) noexcept
@@ -379,14 +404,14 @@ private:
 
             // 0: LP-BP Parallel
             if (type == 0) {
-                const double lp = svf1_.step(x, g1, k).lp / (1.0 + 0.75 * r);
-                const double bp = svf2_.step(x, g2, k).bp * (0.65 + 0.35 * k);
+                const double lp = svf1_.step(x, g1, k).lp * cachedInvLp75_;
+                const double bp = svf2_.step(x, g2, k).bp * cachedBpMultiNorm_;
                 return 0.50 * (lp + bp);
             }
             // 1: LP-HP Parallel
             if (type == 1) {
-                const double lp = svf1_.step(x, g1, k).lp / (1.0 + 0.75 * r);
-                const double hp = svf2_.step(x, g2, k).hp / (1.0 + 0.65 * r);
+                const double lp = svf1_.step(x, g1, k).lp * cachedInvLp75_;
+                const double hp = svf2_.step(x, g2, k).hp * cachedInvHp65_;
                 return 0.42 * (lp + hp);
             }
             // 2: HP-LP Series (F1 > F2 attenuates toward silence per Manual p. 93)
@@ -396,9 +421,8 @@ private:
                 return 0.44 * softLimit(svf2_.step(hp, g2, k2).lp);
             }
             // 3: BP-BP Parallel
-            const double norm = 0.65 + 0.35 * k;
-            const double bp1 = svf1_.step(x, g1, k).bp * norm;
-            const double bp2 = svf2_.step(x, g2, k).bp * norm;
+            const double bp1 = svf1_.step(x, g1, k).bp * cachedBpMultiNorm_;
+            const double bp2 = svf2_.step(x, g2, k).bp * cachedBpMultiNorm_;
             return 0.707 * (bp1 + bp2);
         }
 
@@ -450,6 +474,12 @@ private:
     double cachedG2_ = 0.0;
     double cachedSvfR_ = -1.0;
     double cachedSvfK_ = 2.0;
+    double cachedInvLp75_ = 1.0;
+    double cachedInvHp65_ = 1.0;
+    double cachedBpMultiNorm_ = 1.0;
+    double cachedR85_ = -1.0;
+    double cachedK2Hp24_ = 2.0;
+    double cachedInvHp24Norm_ = 1.0;
     double cachedLadR_ = -1.0;
     bool cachedLadRClassic_ = false;
     double cachedLadRPow_ = 0.0;

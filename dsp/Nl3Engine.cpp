@@ -10,21 +10,40 @@ namespace nl3
 namespace
 {
 
-inline double readDelayHermite(const std::array<double, 8192> &buf, int writePos, double delaySamples) noexcept
+inline double readDelayHermiteWeighted(const std::array<double, 8192> &bufL,
+                                       const std::array<double, 8192> &bufR,
+                                       int writePos, double delaySamples,
+                                       double wL, double wR) noexcept
 {
     // writePos in [0, 8191], delaySamples in [2.0, 8100.0] -> shifted >= 92.0 (always positive).
     const double shifted = static_cast<double>(writePos + 8192) - delaySamples;
     const int i0 = static_cast<int>(shifted);
     const double f = shifted - static_cast<double>(i0);
-    const double xm1 = buf[static_cast<size_t>((i0 - 1) & 8191)];
-    const double x0 = buf[static_cast<size_t>(i0 & 8191)];
-    const double x1 = buf[static_cast<size_t>((i0 + 1) & 8191)];
-    const double x2 = buf[static_cast<size_t>((i0 + 2) & 8191)];
-    const double c0 = x0;
+    const int base = i0 & 8191;
+    if (base >= 1 && base <= 8189) {
+        const double *pL = bufL.data() + (base - 1);
+        const double *pR = bufR.data() + (base - 1);
+        const double xm1 = wL * pL[0] + wR * pR[0];
+        const double x0  = wL * pL[1] + wR * pR[1];
+        const double x1  = wL * pL[2] + wR * pR[2];
+        const double x2  = wL * pL[3] + wR * pR[3];
+        const double c1 = 0.5 * (x1 - xm1);
+        const double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+        const double c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+        return ((c3 * f + c2) * f + c1) * f + x0;
+    }
+    const size_t im1 = static_cast<size_t>((i0 - 1) & 8191);
+    const size_t idx0 = static_cast<size_t>(base);
+    const size_t ip1 = static_cast<size_t>((i0 + 1) & 8191);
+    const size_t ip2 = static_cast<size_t>((i0 + 2) & 8191);
+    const double xm1 = wL * bufL[im1]  + wR * bufR[im1];
+    const double x0  = wL * bufL[idx0] + wR * bufR[idx0];
+    const double x1  = wL * bufL[ip1]  + wR * bufR[ip1];
+    const double x2  = wL * bufL[ip2]  + wR * bufR[ip2];
     const double c1 = 0.5 * (x1 - xm1);
     const double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
     const double c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
-    return ((c3 * f + c2) * f + c1) * f + c0;
+    return ((c3 * f + c2) * f + c1) * f + x0;
 }
 
 } // namespace
@@ -93,9 +112,7 @@ void Nl3Engine::Nl3EnsembleStage::processSample(double inL, double inR, int detu
             phase[t] -= 1.0;
         const double lfo = tables::fastSin(tables::TWO_PI * phase[t]);
         const double dSamp = std::clamp(baseDelaySamp[t] + depthSamp * lfo, 2.0, 8100.0);
-        const double dL = readDelayHermite(bufL, writePos, dSamp);
-        const double dR = readDelayHermite(bufR, writePos, dSamp);
-        const double tap = TAP_L_MIX[t] * dL + (1.0 - TAP_L_MIX[t]) * dR;
+        const double tap = readDelayHermiteWeighted(bufL, bufR, writePos, dSamp, TAP_L_MIX[t], 1.0 - TAP_L_MIX[t]);
         const double diffused = -AP_COEFF * tap + apState[t];
         const double nextAp = tap + AP_COEFF * diffused;
         apState[t] = (std::abs(nextAp) < 1e-24) ? 0.0 : nextAp;

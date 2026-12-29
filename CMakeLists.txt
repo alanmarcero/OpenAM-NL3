@@ -96,14 +96,28 @@ target_compile_definitions(OpenAMNL3 PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
+add_library(nl3_opt_flags INTERFACE)
+if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(nl3_opt_flags INTERFACE $<$<NOT:$<CONFIG:Debug>>:/O2 /clang:-O3>)
+    else()
+        target_compile_options(nl3_opt_flags INTERFACE $<$<NOT:$<CONFIG:Debug>>:/O2>)
+    endif()
+else()
+    target_compile_options(nl3_opt_flags INTERFACE $<$<NOT:$<CONFIG:Debug>>:-O3>)
+endif()
+
 target_link_libraries(OpenAMNL3 PRIVATE
     OpenAMNL3Data
     juce::juce_audio_utils
     $<$<PLATFORM_ID:Linux>:atomic>
     PUBLIC
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
-    juce::juce_recommended_warning_flags)
+    juce::juce_recommended_warning_flags
+    nl3_opt_flags)
+if(NOT (MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang"))
+    target_link_libraries(OpenAMNL3 PUBLIC juce::juce_recommended_lto_flags)
+endif()
 
 openam_configure_audio_drivers(OpenAMNL3)
 openam_attach_low_latency_standalone(OpenAMNL3 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
@@ -146,6 +160,7 @@ if(BUILD_TESTING)
     add_executable(nl3_engine_tests
         tests/engine_tests.cpp dsp/Nl3Params.cpp dsp/Nl3Program.cpp dsp/Nl3Syx.cpp dsp/Nl3Engine.cpp)
     target_include_directories(nl3_engine_tests PRIVATE dsp)
+    target_link_libraries(nl3_engine_tests PRIVATE nl3_opt_flags)
     if(WIN32)
         target_link_options(nl3_engine_tests PRIVATE /STACK:16777216)
     endif()
