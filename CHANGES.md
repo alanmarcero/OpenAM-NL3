@@ -2,6 +2,10 @@
 
 All notable changes to **OpenAM-NL3** are documented in this file.
 
+## 0.4.1
+- Added interactive one-click MIDI Learn across all 220 parameters with top-level right-click / Alt-click `MIDI Learn` and `MIDI Unlearn (CC N)` menu items, a pulsing floating editor banner with Esc/click cancel and learned confirmation, live hover-bar parameter display, and host-display dirty notifications.
+- Guarded MIDI Learn against DAW channel mode messages (`CC 120-127`) and cleared superseded hardware-chart overrides on newly learned or mapped CCs so learned controls take effect immediately without losing unrelated hardware CC states.
+
 ## 0.4.0
 - Reduced real-time synthesis and stereo ensemble CPU load by over 2x through ClangCL `-O3` vectorization on Windows, per-oscillator Pulse duty and Sine feedback power-law caching, Noise SVF and Multi-filter normalization reciprocal caching, half-angle Pade `[7/6]` cutoff prewarping, inactive-modulation voice routing fast paths, and combined stereo-weighted Hermite ensemble delay interpolation.
 

@@ -487,6 +487,55 @@ void runAutomatedHostAndUiChecks(OpenAmNl3Processor &proc, OpenAmNl3Editor &ed, 
     check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 50, "User-mapped CC 74 must suppress hardware CC 74");
     proc.midiCc.assignCc(proc.paramIdAt(nl3::P_FILT_RES), -1);
 
+    // 3b. Interactive MIDI Learn: CC 120/121/123 ignored, CC 64 learned & applied immediately (superseding hwCcOverride_), flushHostNotification(), unlearn
+    {
+        const juce::String learnId = proc.paramIdAt(nl3::P_FILT_FREQ1);
+        proc.setParamFromUi(nl3::P_FILT_FREQ1, 60);
+        // Set a prior hardware CC 74 override to prove newly learned CC supersedes it cleanly.
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 74, 30), 0);
+        proc.processBlock(audio, midi);
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 30, "Hardware CC 74 sets initial hwCcOverride_");
+
+        proc.midiCc.startLearn(learnId);
+        check(proc.midiCc.isLearning(learnId) && proc.midiCc.learningDisplayName().isNotEmpty(),
+              "MIDI Learn arms parameter with friendly display name");
+
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 4);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 8);
+        proc.processBlock(audio, midi);
+        check(proc.midiCc.isLearning(learnId) && proc.midiCc.assignment(learnId) == -1,
+              "Channel mode CCs 120/121/123 never hijack armed MIDI Learn");
+
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 110), 0);
+        proc.processBlock(audio, midi);
+        check(!proc.midiCc.isLearning() && proc.midiCc.assignment(learnId) == 64,
+              "MIDI Learn captures CC 64 through processBlock");
+        check(proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 110,
+              "MIDI Learn immediately applies incoming CC value and supersedes prior hwCcOverride_");
+        check(proc.midiCc.flushHostNotification() && !proc.midiCc.flushHostNotification(),
+              "flushHostNotification() fires once after MIDI Learn capture");
+
+        proc.midiCc.assignCc(learnId, -1);
+        midi.clear();
+        proc.processBlock(audio, midi);
+        check(proc.midiCc.assignment(learnId) == -1 && proc.getEffectiveParamValue(nl3::P_FILT_FREQ1) == 60,
+              "MIDI Unlearn clears binding and restores APVTS parameter value");
+
+        // Editor-anchored MIDI Learn banner attaches to OpenAmNl3Editor and Escape cancels cleanly
+        const int kidsBefore = ed.getNumChildComponents();
+        proc.midiCc.startLearn(learnId, &ed.editPanel());
+        check(proc.midiCc.isLearning(learnId) && ed.getNumChildComponents() == kidsBefore + 1,
+              "MIDI Learn banner attaches to OpenAmNl3Editor from EditViewsPanel anchor");
+        check(ed.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey))
+                  && !proc.midiCc.isLearning()
+                  && ed.getNumChildComponents() == kidsBefore,
+              "Escape cancels MIDI Learn and detaches banner cleanly");
+    }
+
     // 4. Full state round-trip (APVTS + MidiCcMapping + Lock Param + Arp Mask + Chord Memory)
     proc.setParamFromUi(nl3::P_NL2_UNISON, 1);
     proc.setParamFromUi(nl3::P_NL2_STACK, 12);

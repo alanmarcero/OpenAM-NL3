@@ -1277,15 +1277,23 @@ void OpenAmNl3Editor::timerCallback()
     lastActiveVoices_ = tel.activeVoices;
 
     const uint32_t ccRevNow = proc_.midiCc.revision();
+    const bool ccRevChanged = (ccRevNow != lastMidiCcRev_);
     const uint8_t muteNow = proc_.getSectionMuteMask();
     const bool compNow = proc_.isComparing();
     const int unisonNow = proc_.getExtendedSettings().rt.unisonModel;
-    const bool panelMetaChanged = (ccRevNow != lastMidiCcRev_) || (muteNow != lastMuteMask_)
+    const bool panelMetaChanged = ccRevChanged || (muteNow != lastMuteMask_)
                                || (compNow != lastComparing_) || (unisonNow != lastUnisonModel_);
     lastMidiCcRev_ = ccRevNow;
     lastMuteMask_ = muteNow;
     lastComparing_ = compNow;
     lastUnisonModel_ = unisonNow;
+    if (proc_.midiCc.isLearning() || ccRevChanged) {
+        int hoverPid = -1;
+        if (hoveredEnc_ >= 0) hoverPid = resolveEncoderParam(hoveredEnc_);
+        if (hoverPid < 0 && hoveredTopKnob_ >= 0) hoverPid = resolveTopKnobParam(hoveredTopKnob_);
+        if (hoverPid < 0 && hoveredBtn_ >= 0) hoverPid = buttons_[static_cast<size_t>(hoveredBtn_)].primaryParamId;
+        updateHoverInfoForParam(hoverPid);
+    }
 
     if (pageChanged || paramsChanged || panelMetaChanged) {
         if (uiPage_ == 1 || pageChanged || panelMetaChanged || !hasParamVals_) {
@@ -1587,6 +1595,11 @@ void OpenAmNl3Editor::mouseMove(const juce::MouseEvent &e)
             if (hm) tip = "Stone Modulation Wheel — drag or scroll to sweep Morph Wheel & Vibrato (double-click resets to 0)";
         }
         setTooltip(tip);
+        if (proc_.midiCc.isLearning()) {
+            updateHoverInfoForParam(-1);
+            repaint();
+            return;
+        }
         if (he >= 0)
             updateHoverInfoForParam(resolveEncoderParam(he), tip);
         else if (hk >= 0)
@@ -1610,7 +1623,7 @@ void OpenAmNl3Editor::mouseExit(const juce::MouseEvent &)
     hoveredDial_ = false;
     hoveredPitch_ = false;
     hoveredMod_ = false;
-    hoverInfoBar_.clearInfo();
+    updateHoverInfoForParam(-1);
     repaint();
 }
 
@@ -2089,6 +2102,11 @@ bool OpenAmNl3Editor::keyPressed(const juce::KeyPress &key)
         }
         if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
             setSettingsOverlayVisible(false);
+            return true;
+        }
+        if (proc_.midiCc.isLearning()) {
+            proc_.midiCc.cancelLearn();
+            repaint();
             return true;
         }
         releaseAllPerformanceInputs();
@@ -2849,6 +2867,13 @@ void OpenAmNl3Editor::applyUiPreferencesFromSettings(const suite::ExtendedSettin
 
 void OpenAmNl3Editor::updateHoverInfoForParam(int pid, const juce::String &fallbackDesc)
 {
+    if (proc_.midiCc.isLearning()) {
+        const auto learnName = proc_.midiCc.learningDisplayName();
+        hoverInfoBar_.setInfo(learnName.isNotEmpty() ? learnName : juce::String("MIDI Learn"),
+                              "Waiting...", -1, false, true,
+                              "Move any MIDI CC (0-119) to bind, or press Esc to cancel");
+        return;
+    }
     if (pid < 0 || pid >= nl3::N_TOTAL_PARAMS) {
         hoverInfoBar_.clearInfo();
         return;

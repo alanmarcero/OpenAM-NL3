@@ -784,7 +784,14 @@ void OpenAmNl3Processor::processBlock(juce::AudioBuffer<float> &buffer, juce::Mi
         if (midiCc.applyCc(cc, val)) {
             for (int id = 0; id < nl3::N_TOTAL_PARAMS; ++id) {
                 const size_t idx = static_cast<size_t>(id);
-                const int eff = juce::roundToInt(MidiCcMapping::valueForEntry(midiCcEntries_[idx], rawParams_[idx]));
+                if (midiCcEntries_[idx] != nullptr
+                    && midiCcEntries_[idx]->binding.load(std::memory_order_relaxed).cc == cc) {
+                    hwCcOverride_[idx].store(HW_CC_UNSET, std::memory_order_relaxed);
+                }
+                const int hwVal = hwCcOverride_[idx].load(std::memory_order_relaxed);
+                const int eff = (hwVal != HW_CC_UNSET)
+                    ? hwVal
+                    : juce::roundToInt(MidiCcMapping::valueForEntry(midiCcEntries_[idx], rawParams_[idx]));
                 if (eff != lastAppliedVals_[idx]) {
                     lastAppliedVals_[idx] = eff;
                     engine_.setParam(id, eff);
